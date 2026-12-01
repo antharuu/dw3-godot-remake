@@ -21,9 +21,9 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Roslyn compiler API surface, compile-only (the host provides the actual runtime assembly). -->
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" PrivateAssets="all" />
     <!-- Force 3.11.0 (overrides the transitive 3.3.4 pulled in by Microsoft.CodeAnalysis.CSharp)
          so that RS2007 / RS2008 use the regex-based table parser that accepts ## Unreleased format. -->
-    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" PrivateAssets="all" />
   </ItemGroup>
 </Project>
