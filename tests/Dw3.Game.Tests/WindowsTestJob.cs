@@ -34,6 +34,40 @@ public sealed partial class WindowsTestJob : IDisposable
         }
     }
 
+    public string Snapshot()
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(8 + (64 * IntPtr.Size));
+        try
+        {
+            if (!QueryProcessIds(_handle, 3, buffer, (uint)(8 + (64 * IntPtr.Size)), IntPtr.Zero))
+            {
+                return $"job-query-error={Marshal.GetLastWin32Error()}";
+            }
+
+            int count = Marshal.ReadInt32(buffer, 4);
+            var items = new List<string>();
+            for (int i = 0; i < Math.Min(count, 64); i++)
+            {
+                int pid = (int)Marshal.ReadIntPtr(buffer, 8 + (i * IntPtr.Size));
+                try
+                {
+                    using Process process = Process.GetProcessById(pid);
+                    items.Add($"pid={pid},name={process.ProcessName},handles={process.HandleCount}");
+                }
+                catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+                {
+                    items.Add($"pid={pid},unavailable={error.GetType().Name}");
+                }
+            }
+
+            return $"count={count} " + string.Join(" ; ", items);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     public void TerminateAndWait()
     {
         if (!TerminateJobObject(_handle, 1))
@@ -81,6 +115,10 @@ public sealed partial class WindowsTestJob : IDisposable
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool QueryInformationJobObject(SafeFileHandle job, int informationClass, ref Accounting accounting, uint length, IntPtr returnLength);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool QueryProcessIds(SafeFileHandle job, int informationClass, IntPtr buffer, uint length, IntPtr returnLength);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Accounting

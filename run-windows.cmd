@@ -38,6 +38,7 @@ exit /b %errorlevel%
 :alternate_sdk
 set "DW3_LAUNCHER_ROOT=%ROOT%"
 set "DW3_LAUNCHER_DOTNET=%DW3_DOTNET%"
+if defined DW3_LAUNCHER_TRACE echo DIAG cmd-before-powershell 1>&2
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%ROOT%tools\Run-WindowsBuild.ps1"
 if not "%errorlevel%"=="0" exit /b %errorlevel%
 goto launch

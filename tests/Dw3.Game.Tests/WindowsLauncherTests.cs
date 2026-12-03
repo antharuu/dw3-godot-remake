@@ -422,6 +422,80 @@ public sealed class WindowsLauncherTests
     }
 
     [Fact]
+    public void TimeoutIncludesCapturedDiagnosticsAfterCleanup()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = new WindowsLauncherFixture { TimeoutMilliseconds = 3000 };
+        fixture.Set("FAKE_BUILD_DELAY_MS", "16000");
+        TimeoutException error = Assert.Throws<TimeoutException>(() => fixture.Run());
+        Assert.Contains("FAKE_BUILD_DELAY_STARTED", error.Message, StringComparison.Ordinal);
+        Assert.Contains("3000 ms", error.Message, StringComparison.Ordinal);
+        Assert.Contains("name=cmd", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("name=dotnet", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("handles=", error.Message, StringComparison.Ordinal);
+        Assert.Single(fixture.Calls);
+    }
+
+    [Fact]
+    public void AlternateSdkAllowsSlowBuildWithoutRelaxingResultChecks()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = new WindowsLauncherFixture { TimeoutMilliseconds = 60000 };
+        string sdk = Path.Combine(fixture.Root, "alternate sdk");
+        Directory.CreateDirectory(sdk);
+        fixture.Set("DW3_DOTNET_SDK_ROOT", sdk);
+        fixture.Set("DW3_LAUNCHER_TRACE", "1");
+        fixture.Set("FAKE_TRACE_FILE", Path.Combine(fixture.Root, "diag-trace"));
+        fixture.Set("FAKE_BUILD_DELAY_MS", "16000");
+        var result = fixture.Run();
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(3, fixture.Calls.Length);
+        Assert.StartsWith("dotnet build", fixture.Calls[0], StringComparison.Ordinal);
+        Assert.StartsWith("dotnet build", fixture.Calls[1], StringComparison.Ordinal);
+        Assert.StartsWith("godot", fixture.Calls[2], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DiagnosticBranchReportsAlternateSdkTraceOnGithubWindows(bool preserveProfile)
+    {
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+        {
+            return;
+        }
+
+        using var fixture = new WindowsLauncherFixture { TimeoutMilliseconds = 60000 };
+        string sdk = Path.Combine(fixture.Root, "alternate sdk");
+        Directory.CreateDirectory(sdk);
+        fixture.Set("DW3_DOTNET_SDK_ROOT", sdk);
+        fixture.Set("DW3_LAUNCHER_TRACE", "1");
+        fixture.Set("FAKE_TRACE_FILE", Path.Combine(fixture.Root, "diag-trace"));
+        if (preserveProfile)
+        {
+            foreach (string key in new[] { "USERPROFILE", "HOME", "PSModulePath" })
+            {
+                string? value = Environment.GetEnvironmentVariable(key);
+                if (value is not null)
+                {
+                    fixture.Set(key, value);
+                }
+            }
+        }
+
+        var result = fixture.Run();
+        Assert.Fail($"Diagnostic-only branch: profile={preserveProfile}; exit={result.ExitCode}; calls={string.Join(" ; ", fixture.Calls)}; stderr={result.Error}; fake={fixture.Trace}");
+    }
+
+    [Fact]
     public void ExplicitSdkRootUsesIsolatedSdkSelectionForBuilds()
     {
         if (!OperatingSystem.IsWindows())
@@ -433,6 +507,8 @@ public sealed class WindowsLauncherTests
         string sdk = Path.Combine(fixture.Root, "alternate sdk");
         Directory.CreateDirectory(sdk);
         fixture.Set("DW3_DOTNET_SDK_ROOT", sdk);
+        fixture.Set("DW3_LAUNCHER_TRACE", "1");
+        fixture.Set("FAKE_TRACE_FILE", Path.Combine(fixture.Root, "diag-trace"));
         string configLog = Path.Combine(fixture.Root, "sdk-config.json");
         fixture.Set("FAKE_SDK_CONFIG_LOG", configLog);
         var result = fixture.Run();
@@ -465,6 +541,8 @@ public sealed class WindowsLauncherTests
         string sdk = Path.Combine(fixture.Root, "alternate sdk");
         Directory.CreateDirectory(sdk);
         fixture.Set("DW3_DOTNET_SDK_ROOT", sdk);
+        fixture.Set("DW3_LAUNCHER_TRACE", "1");
+        fixture.Set("FAKE_TRACE_FILE", Path.Combine(fixture.Root, "diag-trace"));
         fixture.Set("FAKE_BUILD_EXIT", buildExit);
         fixture.Set("FAKE_EXTRACTOR_BUILD_EXIT", buildExit);
         string marker = Path.Combine(fixture.Root, "sdk-lock.pid");

@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Globalization;
 
+await TraceProcessAsync("entry");
 if (args.SequenceEqual(["--hold-sdk-config"]))
 {
     using var locked = new FileStream(Environment.GetEnvironmentVariable("FAKE_SDK_FILE")!, FileMode.Open, FileAccess.Read, FileShare.Read);
     await PublishPidAsync(Environment.GetEnvironmentVariable("FAKE_SDK_LOCK_MARKER")!);
+    await TraceProcessAsync("lock-acquired");
     await Task.Delay(TimeSpan.FromSeconds(30));
     return 0;
 }
@@ -53,8 +55,13 @@ if (cwdLog is not null)
     await File.AppendAllTextAsync(cwdLog, Environment.CurrentDirectory + "\n");
 }
 
+await TraceProcessAsync("before-config");
 await LogSdkConfigAsync(name);
+await TraceProcessAsync("after-config");
 await StartSdkLockAsync(name);
+await TraceProcessAsync("after-lock");
+await DelayBuildAsync(name);
+await TraceProcessAsync("after-delay");
 
 string? extractorLog = Environment.GetEnvironmentVariable("FAKE_EXTRACTOR_LOG");
 if (name == "godot" && extractorLog is not null)
@@ -69,6 +76,25 @@ if (name == "dotnet" && args.Any(arg => arg.EndsWith("Dw3.Extractor.csproj", Str
 }
 
 return int.Parse(Environment.GetEnvironmentVariable(variable) ?? "0", CultureInfo.InvariantCulture);
+
+static async Task TraceProcessAsync(string stage)
+{
+    string? path = Environment.GetEnvironmentVariable("FAKE_TRACE_FILE");
+    if (path is not null)
+    {
+        string? name = Path.GetFileName(Environment.ProcessPath);
+        await File.AppendAllTextAsync(path + "-" + Environment.ProcessId, $"{DateTime.UtcNow:O} pid={Environment.ProcessId} name={name} step={stage}\n");
+    }
+}
+
+static async Task DelayBuildAsync(string name)
+{
+    if (name == "dotnet" && int.TryParse(Environment.GetEnvironmentVariable("FAKE_BUILD_DELAY_MS"), out int delay))
+    {
+        await Console.Error.WriteLineAsync("FAKE_BUILD_DELAY_STARTED");
+        await Task.Delay(delay);
+    }
+}
 
 static async Task StartSdkLockAsync(string name)
 {

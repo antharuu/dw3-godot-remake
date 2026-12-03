@@ -58,6 +58,8 @@ internal sealed class WindowsLauncherFixture : IDisposable
 
     public bool ObservedChildAliveBeforeKill { get; private set; }
 
+    public string Trace => string.Join(" ; ", Directory.GetFiles(_root, "diag-trace-*").Select(File.ReadAllText));
+
     public string[] Calls => File.Exists(_environment["FAKE_LOG"]) ? File.ReadAllLines(_environment["FAKE_LOG"]) : [];
 
     public void Set(string name, string value) => _environment[name] = value;
@@ -117,8 +119,10 @@ internal sealed class WindowsLauncherFixture : IDisposable
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         if (!process.WaitForExit(TimeoutMilliseconds))
         {
+            string snapshot = "unavailable";
             try
             {
+                snapshot = job.Snapshot();
                 ObserveChild();
             }
             finally
@@ -127,7 +131,10 @@ internal sealed class WindowsLauncherFixture : IDisposable
                 process.WaitForExit(5000);
             }
 
-            throw new TimeoutException("Windows launcher timed out.");
+            bool pipesClosed = Task.WaitAll([error, output], 5000);
+            string captured = pipesClosed ? $" stdout: {output.Result} stderr: {error.Result}" : " pipes remained open";
+            string calls = string.Join(" ; ", Calls);
+            throw new TimeoutException($"Windows launcher timed out after {TimeoutMilliseconds} ms.{captured} calls: {calls}; trace: {Trace}; job: {snapshot}");
         }
 
         job.TerminateAndWait();
