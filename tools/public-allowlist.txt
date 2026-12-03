@@ -53,6 +53,7 @@ docs/specs/fight-report-controller.md
 global.json
 production/tests/.gitignore
 rom/README.md
+run-windows.cmd
 run.sh
 src/Directory.Build.props
 src/Dw3.Data/DataPackCorruptException.cs
@@ -734,6 +735,7 @@ src/Dw3.Game/Startup/RuntimeAssets.cs
 src/Dw3.Game/Startup/RuntimeAssetsLoader.cs
 src/Dw3.Game/Startup/SessionStart.cs
 src/Dw3.Game/Startup/SessionStartResolver.cs
+src/Dw3.Game/WindowsSchemaJob.cs
 src/Dw3.Game/SystemExtractorLauncher.cs
 src/Dw3.Game/SystemExtractorProcess.cs
 src/Dw3.Game/export_presets.cfg
@@ -915,6 +917,11 @@ tests/Dw3.Game.Tests/Vectors/battle-shot-camera.json
 tests/Dw3.Game.Tests/Vectors/climb-controller.json
 tests/Dw3.Game.Tests/Vectors/damage-calculator.json
 tests/Dw3.Game.Tests/Vectors/fight-report-controller.json
+tests/Dw3.Game.Tests/WindowsExtractorJobRunner.cs
+tests/Dw3.Game.Tests/WindowsExtractorJobTests.cs
+tests/Dw3.Game.Tests/WindowsLauncherFixture.cs
+tests/Dw3.Game.Tests/WindowsLauncherTests.cs
+tests/Dw3.Game.Tests/WindowsTestJob.cs
 tests/Dw3.QualityRatchet.Tests/CoverageMergeTests.cs
 tests/Dw3.QualityRatchet.Tests/Dw3.QualityRatchet.Tests.csproj
 tests/Dw3.QualityRatchet.Tests/RatchetCommandTests.cs
@@ -925,6 +932,9 @@ tests/Dw3.Repository.Tests/RealRepositoryTests.cs
 tests/Dw3.Repository.Tests/RepositoryGuard.cs
 tests/Dw3.Repository.Tests/RepositoryGuardTests.cs
 tests/Dw3.Repository.Tests/Violation.cs
+tests/Dw3.WindowsTestInterop/Dw3.WindowsTestInterop.csproj
+tests/WindowsLauncherFake/Fake.csproj
+tests/WindowsLauncherFake/Program.cs
 tools/Dw3.Analyzers/AnalyzerReleases.Shipped.md
 tools/Dw3.Analyzers/AnalyzerReleases.Unshipped.md
 tools/Dw3.Analyzers/ClassCognitiveComplexityAnalyzer.cs
@@ -948,6 +958,7 @@ tools/Dw3.QualityRatchet/RatchetOptionsParser.cs
 tools/hooks/pre-push
 tools/internal-files.txt
 tools/pre-push
+tools/Run-WindowsBuild.ps1
 tools/public-allowlist.txt
 tools/quality-baseline.json
 

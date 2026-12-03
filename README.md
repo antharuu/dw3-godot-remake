@@ -43,11 +43,55 @@ On first launch the game asks for your disc and runs the extractor (a few minute
 The extracted data is stored in your user data folder and the disc is never needed again.
 
 On Linux, `./run.sh` builds the game and extractor from the same checkout before launch.
-It stops if either build fails. An overridden `DW3_EXTRACTOR` must report the same pack
-schema as the runtime or extraction is refused before reading the disc. If your checkout
+On Windows, install a .NET 10.0.1xx SDK at least 10.0.113 (the `global.json` policy
+accepts later patches in that feature band) and Godot 4.7.2 .NET, then in Command Prompt:
+
+```bat
+set "DW3_GODOT_BIN=C:\path to Godot\Godot.exe"
+run-windows.cmd
+```
+
+Alternatively add `godot.exe` to PATH and omit the variable. If the compatible SDK is in
+an alternate installation, set `DW3_DOTNET_SDK_ROOT` to its root directory. The launcher
+uses the existing .NET 10-or-newer `dotnet` host from PATH (older hosts do not support
+`sdk.paths`) and a temporary SDK selection file, without changing
+this checkout's `global.json` or PATH. This option uses Windows PowerShell with a
+process-only execution-policy override; organization policy may still prevent it. If temporary
+SDK cleanup fails, `SDK_CLEANUP_FAILED` names the remaining directory: build failures retain
+their code, while a cleanup failure after successful builds returns 2 and prevents launch.
+An interrupted process may leave a `dw3-sdk-*` directory in the temporary directory.
+For the extractor runtime, also set `DOTNET_ROOT` and `DOTNET_ROOT_X64` to that SDK root if needed.
+The launcher builds both
+projects in Debug, accepts Godot arguments after its name,
+returns 2 if `dotnet` or Godot cannot be found, and propagates build and Godot exit codes.
+If `dotnet` exists but no usable .NET 10 SDK is installed, the build reports the
+error and its exit code is propagated instead of normalized to 2.
+`DW3_DATA_DIR` optionally selects a private pack location; `DW3_EXTRACTOR` optionally
+selects a compatible extractor. Without that override the Debug extractor from this
+checkout is used. `DW3_TEST_DISC` bypasses disc selection for automated diagnostics;
+leave it unset for normal use. For example: `run-windows.cmd --headless --quit`.
+
+To run the Windows launcher contract tests on Windows (.NET SDK required):
+
+```bat
+dotnet test tests\Dw3.Game.Tests\Dw3.Game.Tests.csproj --filter FullyQualifiedName~WindowsLauncherTests
+```
+
+The tests use fake executables and temporary directories, not the installed Godot or a disc.
+The launcher does not itself extract or overwrite data. Extraction uses staging and
+publishes a validated pack; keep any earlier partial data separately if you need it.
+On systems with several .NET installations, set `DOTNET_ROOT` (and on Windows x64,
+`DOTNET_ROOT_X64`) to the SDK directory so the extractor finds the correct runtime.
+An overridden `DW3_EXTRACTOR` must report the same pack
+schema as the runtime or extraction is refused before reading the disc. On Windows, the
+schema-check process tree is placed in a dedicated job; cleanup terminates that job and
+waits for it to empty, including after a timeout. Cleanup failures are reported. The actual
+extraction uses a separate process. On other platforms, schema output and waiting are bounded,
+but an already-orphaned descendant cannot be reliably terminated by the direct process-tree
+cleanup. If your checkout
 is behind, inspect `git status --short`, then use `git pull --ff-only` only if it can
 update without overwriting your work. Git stops on conflicting untracked files. Preserve
-those files rather than deleting them, then run `./run.sh` from the updated checkout.
+those files rather than deleting them, then run the appropriate launcher from the updated checkout.
 
 Controls and debug keys: [docs/CONTROLS.md](docs/CONTROLS.md). **F3** shows collisions and warps.
 Development, tests, probes, and F3 details: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).

@@ -16,6 +16,9 @@ internal sealed class SystemExtractorProcess : IExtractorProcess
     /// <param name="process">Running child process with <c>RedirectStandardOutput</c> enabled.</param>
     internal SystemExtractorProcess(Process process) => _process = process;
 
+    /// <summary>Gets the underlying process for controlled lifecycle management.</summary>
+    internal Process Process => _process;
+
     /// <inheritdoc/>
     public string? ReadLine() => _process.StandardOutput.ReadLine();
 
