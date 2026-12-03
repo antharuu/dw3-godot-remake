@@ -27,10 +27,6 @@ jobs:
           dotnet format style Dw3.sln --verify-no-changes --no-restore
       - if: runner.os == 'Linux'
         run: dotnet test Dw3.sln --nologo --no-build --collect:"XPlat Code Coverage" --results-directory artifacts/quality/coverage
-      - name: Diagnostic isolated alternate SDK (expected to report failure)
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/diagnostic/windows-sdk-timeout-a821'
-        continue-on-error: true
-        run: dotnet test tests/Dw3.Game.Tests/Dw3.Game.Tests.csproj --nologo --no-build --filter FullyQualifiedName~DiagnosticBranchReportsAlternateSdkTraceOnGithubWindows
       - if: runner.os != 'Linux'
         run: dotnet test Dw3.sln --nologo --no-build
       - name: Coverage minimum (80 % of lines in Dw3.Data, Dw3.Disc, Dw3.Formats, Dw3.Extractor)

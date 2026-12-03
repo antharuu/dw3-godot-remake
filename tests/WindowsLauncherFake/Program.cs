@@ -55,6 +55,7 @@ if (cwdLog is not null)
     await File.AppendAllTextAsync(cwdLog, Environment.CurrentDirectory + "\n");
 }
 
+await LogModulePathAsync(name);
 await TraceProcessAsync("before-config");
 await LogSdkConfigAsync(name);
 await TraceProcessAsync("after-config");
@@ -76,6 +77,15 @@ if (name == "dotnet" && args.Any(arg => arg.EndsWith("Dw3.Extractor.csproj", Str
 }
 
 return int.Parse(Environment.GetEnvironmentVariable(variable) ?? "0", CultureInfo.InvariantCulture);
+
+static async Task LogModulePathAsync(string name)
+{
+    string? path = Environment.GetEnvironmentVariable("FAKE_PSMODULE_LOG");
+    if (name == "dotnet" && path is not null)
+    {
+        await File.WriteAllTextAsync(path, Environment.GetEnvironmentVariable("PSModulePath") ?? "<unset>");
+    }
+}
 
 static async Task TraceProcessAsync(string stage)
 {

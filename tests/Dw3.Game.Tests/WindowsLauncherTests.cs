@@ -471,7 +471,7 @@ public sealed class WindowsLauncherTests
     [InlineData("all")]
     public void DiagnosticBranchReportsAlternateSdkTraceOnGithubWindows(string profile)
     {
-        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("DW3_RUN_CI_DIAGNOSTIC") != "1")
         {
             return;
         }
@@ -493,6 +493,21 @@ public sealed class WindowsLauncherTests
 
         var result = fixture.Run();
         Assert.Fail($"Diagnostic-only branch: profile={profile}; exit={result.ExitCode}; calls={string.Join(" ; ", fixture.Calls)}; stderr={result.Error}; fake={fixture.Trace}");
+    }
+
+    [Fact]
+    public void FixturePreservesPowerShellModuleSearchPath()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = new WindowsLauncherFixture();
+        string path = Path.Combine(fixture.Root, "module-path.txt");
+        fixture.Set("FAKE_PSMODULE_LOG", path);
+        Assert.Equal(0, fixture.Run().ExitCode);
+        Assert.Equal(Environment.GetEnvironmentVariable("PSModulePath") ?? "<unset>", File.ReadAllText(path));
     }
 
     [Fact]
