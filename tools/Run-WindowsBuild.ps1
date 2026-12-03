@@ -5,12 +5,18 @@ function Trace-Step([string]$step) {
 Trace-Step 'script-start'
 $root = $env:DW3_LAUNCHER_ROOT
 $dotnet = $env:DW3_LAUNCHER_DOTNET
+Trace-Step 'before-sdk-path'
 $sdkRoot = [System.IO.Path]::GetFullPath($env:DW3_DOTNET_SDK_ROOT)
+Trace-Step 'after-sdk-path'
 if (-not [System.IO.Directory]::Exists($sdkRoot)) {
     [Console]::Error.WriteLine("SDK_ROOT_REQUIRED: SDK directory does not exist: $sdkRoot")
     exit 2
 }
-$temp = Join-Path ([System.IO.Path]::GetTempPath()) ('dw3-sdk-' + [guid]::NewGuid().ToString('N'))
+Trace-Step 'before-temp-path'
+$tempRoot = [System.IO.Path]::GetTempPath()
+Trace-Step 'after-temp-path'
+$temp = Join-Path $tempRoot ('dw3-sdk-' + [guid]::NewGuid().ToString('N'))
+Trace-Step 'after-join-temp'
 $code = 2
 try {
     [void][System.IO.Directory]::CreateDirectory($temp)

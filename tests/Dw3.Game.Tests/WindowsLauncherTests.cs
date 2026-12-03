@@ -464,9 +464,12 @@ public sealed class WindowsLauncherTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DiagnosticBranchReportsAlternateSdkTraceOnGithubWindows(bool preserveProfile)
+    [InlineData("none")]
+    [InlineData("USERPROFILE")]
+    [InlineData("HOME")]
+    [InlineData("PSModulePath")]
+    [InlineData("all")]
+    public void DiagnosticBranchReportsAlternateSdkTraceOnGithubWindows(string profile)
     {
         if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
         {
@@ -479,20 +482,17 @@ public sealed class WindowsLauncherTests
         fixture.Set("DW3_DOTNET_SDK_ROOT", sdk);
         fixture.Set("DW3_LAUNCHER_TRACE", "1");
         fixture.Set("FAKE_TRACE_FILE", Path.Combine(fixture.Root, "diag-trace"));
-        if (preserveProfile)
+        foreach (string key in new[] { "USERPROFILE", "HOME", "PSModulePath" })
         {
-            foreach (string key in new[] { "USERPROFILE", "HOME", "PSModulePath" })
+            string? value = Environment.GetEnvironmentVariable(key);
+            if ((profile == "all" || profile == key) && value is not null)
             {
-                string? value = Environment.GetEnvironmentVariable(key);
-                if (value is not null)
-                {
-                    fixture.Set(key, value);
-                }
+                fixture.Set(key, value);
             }
         }
 
         var result = fixture.Run();
-        Assert.Fail($"Diagnostic-only branch: profile={preserveProfile}; exit={result.ExitCode}; calls={string.Join(" ; ", fixture.Calls)}; stderr={result.Error}; fake={fixture.Trace}");
+        Assert.Fail($"Diagnostic-only branch: profile={profile}; exit={result.ExitCode}; calls={string.Join(" ; ", fixture.Calls)}; stderr={result.Error}; fake={fixture.Trace}");
     }
 
     [Fact]
