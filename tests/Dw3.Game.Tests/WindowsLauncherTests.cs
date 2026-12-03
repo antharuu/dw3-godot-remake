@@ -422,6 +422,23 @@ public sealed class WindowsLauncherTests
     }
 
     [Fact]
+    public void FixturePreservesPowerShellModuleSearchPath()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = new WindowsLauncherFixture();
+        string path = Path.Combine(fixture.Root, "module-path.txt");
+        string expected = Path.Combine(fixture.Root, "controlled module path");
+        fixture.InheritedEnvironment = name => name == "PSModulePath" ? expected : Environment.GetEnvironmentVariable(name);
+        fixture.Set("FAKE_PSMODULE_LOG", path);
+        Assert.Equal(0, fixture.Run().ExitCode);
+        Assert.Equal(expected, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void ExplicitSdkRootUsesIsolatedSdkSelectionForBuilds()
     {
         if (!OperatingSystem.IsWindows())

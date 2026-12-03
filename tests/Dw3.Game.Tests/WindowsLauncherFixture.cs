@@ -44,6 +44,8 @@ internal sealed class WindowsLauncherFixture : IDisposable
 
     public string Root => _root;
 
+    public Func<string, string?> InheritedEnvironment { get; set; } = Environment.GetEnvironmentVariable;
+
     public string? WorkingDirectory { get; set; }
 
     public bool UseRelativeScript { get; set; }
@@ -84,9 +86,9 @@ internal sealed class WindowsLauncherFixture : IDisposable
         string expansion = EnableDelayedExpansion ? " /v:on" : string.Empty;
         start.Arguments = "/d" + expansion + " /s /c \"set /p _DW3_GATE= & \"" + script + "\" " + arguments + "\"";
         start.Environment.Clear();
-        foreach (string name in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP", "DOTNET_ROOT", "DOTNET_ROOT_X64" })
+        foreach (string name in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP", "DOTNET_ROOT", "DOTNET_ROOT_X64", "PSModulePath" })
         {
-            string? value = Environment.GetEnvironmentVariable(name);
+            string? value = InheritedEnvironment(name);
             if (value is not null)
             {
                 start.Environment[name] = value;
