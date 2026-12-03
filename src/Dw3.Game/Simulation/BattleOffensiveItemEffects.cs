@@ -11,13 +11,45 @@ internal static class BattleOffensiveItemEffects
     public static bool TryApply(BattleState state, BattleItem item, IBattleRng rng) => item.Effect switch
     {
         "drain" when item.Id == 0x55 => TryDrain(state, item),
-        "confuse" when item.Id == 0x56 => TryConfuse(state, item, rng),
+        "confuse" when item.Id == 0x56 => TryConfusionAction(state, item, rng, null),
         "weakenDefense" when item.Id == 0x57 => TryWeakenDefense(state, item, rng),
         "lowerStat" when item.Id == 0x58 => TryLowerHigherStat(state, item, rng),
         "lowerSpeed" when item.Id == 0x59 => TryLowerSpeed(state, item, rng),
         "itemTech" when item.Id == 0x5A => TryItemTechnique(state, item, rng),
         _ => false,
     };
+
+    /// <summary>Executes a validated confusion item attempt, including a miss or encounter block.</summary>
+    /// <param name="state">Battle state containing both active fighters.</param>
+    /// <param name="item">Confusion item whose target must be the enemy.</param>
+    /// <param name="rng">Shared random stream for chance and status durations.</param>
+    /// <param name="beginTurn">Optional turn capture after validation.</param>
+    /// <returns>Whether a valid attempt was accepted.</returns>
+    public static bool TryConfusionAction(BattleState state, BattleItem item, IBattleRng rng, Func<bool>? beginTurn)
+    {
+        if (!CanAttemptConfusion(state, item) || (beginTurn is not null && !beginTurn()))
+        {
+            return false;
+        }
+
+        if ((rng.NextValue() & 1) != 0 && state.Blocks[BattleConst.BlockConfusion] == 0)
+        {
+            _ = state.ApplyDirectItemConfusion(BattleSide.Enemy, item.Amount, rng);
+            if ((rng.NextValue() & 3) == 0)
+            {
+                _ = state.ApplyDirectItemConfusion(BattleSide.Player, item.Amount, rng);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Checks the currently supported confusion target contract without drawing or mutating.</summary>
+    /// <param name="state">Battle state with active fighters.</param>
+    /// <param name="item">Candidate item.</param>
+    /// <returns>Whether the attempt can begin under the current target contract.</returns>
+    private static bool CanAttemptConfusion(BattleState state, BattleItem item) =>
+        item.Id == 0x56 && HasEnemyTarget(state, item);
 
     /// <summary>Drains exactly 20 percent of the enemy maximum HP when the encounter permits draining.</summary>
     /// <param name="state">Battle state containing both active fighters.</param>
@@ -40,37 +72,6 @@ internal static class BattleOffensiveItemEffects
 
         enemy.Hp -= damage;
         player.Hp = Math.Min(player.Hp + damage, player.MaxHp);
-        return true;
-    }
-
-    /// <summary>Applies source enemy confusion and its independent partner-backfire chance through the status scheduler.</summary>
-    /// <param name="state">Battle state containing the enemy target.</param>
-    /// <param name="item">Confusion item whose target must be the enemy.</param>
-    /// <param name="rng">Shared random stream for the source chance and status duration.</param>
-    /// <returns>Whether the enemy confusion state was applied.</returns>
-    private static bool TryConfuse(BattleState state, BattleItem item, IBattleRng rng)
-    {
-        if (!HasEnemyTarget(state, item) || state.Blocks[BattleConst.BlockConfusion] != 0)
-        {
-            return false;
-        }
-
-        BattleFighter enemy = ActiveEnemy(state);
-        if ((enemy.Flags & FighterFlags.Confused) != 0 || (rng.NextValue() & 1) == 0)
-        {
-            return false;
-        }
-
-        if (!state.ApplyDirectItemConfusion(BattleSide.Enemy, item.Amount))
-        {
-            return false;
-        }
-
-        if ((rng.NextValue() & 3) == 0)
-        {
-            _ = state.ApplyDirectItemConfusion(BattleSide.Player, item.Amount);
-        }
-
         return true;
     }
 
@@ -150,7 +151,9 @@ internal static class BattleOffensiveItemEffects
             return false;
         }
 
+        state.BeginPlayerItemTurn();
         enemy.TakeDamage(damage);
+        state.QueueKnockout(BattleSide.Enemy, enemy);
         state.CheckOutcome();
         state.ResolveEnemyReserve();
         return true;

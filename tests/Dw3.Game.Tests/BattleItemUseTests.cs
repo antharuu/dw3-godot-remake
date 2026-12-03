@@ -343,6 +343,54 @@ public sealed class BattleItemUseTests
         Assert.True(rng.Calls > 0);
     }
 
+    /// <summary>Verifies that an eligible miss still spends its turn and one item.</summary>
+    [Fact]
+    public void Choose_ConfusionMiss_SpendsStockAndTurnAfterOneDraw()
+    {
+        BattleFlowController flow = CreateFlow(new BattleItem(0x56, "confuse", "enemy", 96));
+        BattleFighter enemy = Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter);
+        var rng = new SequenceRng(0);
+
+        Assert.True(flow.Choose(BattleCommand.Item, 0x56, rng));
+
+        Assert.Equal(0, enemy.Flags & FighterFlags.Confused);
+        Assert.Equal(1, flow.ItemStock[0x56]);
+        Assert.Equal(BattleFlowPhase.EnemyTurn, flow.Phase);
+        Assert.Collection(rng.Draws, value => Assert.Equal(0, value));
+    }
+
+    /// <summary>Verifies an empty confusion-item stack is rejected before any draw or state change.</summary>
+    [Fact]
+    public void Choose_ConfusionWithoutStock_IsRejectedBeforeDraw()
+    {
+        BattleFlowController flow = CreateFlow(new BattleItem(0x56, "confuse", "enemy", 96));
+        flow.ItemStock[0x56] = 0;
+        var rng = new SequenceRng(1, 2500, 0, 3500);
+
+        Assert.False(flow.Choose(BattleCommand.Item, 0x56, rng));
+
+        Assert.Empty(rng.Draws);
+        Assert.Equal(0, flow.State.ActiveEnemyFighter!.Flags & FighterFlags.Confused);
+        Assert.Equal(0, flow.ItemStock[0x56]);
+        Assert.Equal(BattleFlowPhase.PlayerCommand, flow.Phase);
+    }
+
+    /// <summary>Verifies the hit roll is drawn even when the encounter blocks confusion.</summary>
+    [Fact]
+    public void Choose_ConfusionBlocked_StillDrawsAndConsumesItem()
+    {
+        BattleFlowController flow = CreateFlow(new BattleItem(0x56, "confuse", "enemy", 96));
+        flow.State.Blocks[BattleConst.BlockConfusion] = 1;
+        var rng = new SequenceRng(1);
+
+        Assert.True(flow.Choose(BattleCommand.Item, 0x56, rng));
+
+        Assert.Collection(rng.Draws, value => Assert.Equal(1, value));
+        Assert.Equal(0, flow.State.ActiveEnemyFighter!.Flags & FighterFlags.Confused);
+        Assert.Equal(1, flow.ItemStock[0x56]);
+        Assert.Equal(BattleFlowPhase.EnemyTurn, flow.Phase);
+    }
+
     /// <summary>Verifies that a successful confusion applies the separate quarter-chance partner backfire through the status consumer.</summary>
     [Fact]
     public void Choose_ConfuseItem_WhenPartnerBackfireRollSucceeds_ConfusesBothSidesAndConsumesOrderedDraws()
@@ -350,7 +398,7 @@ public sealed class BattleItemUseTests
         BattleFlowController flow = CreateFlow(new BattleItem(0x56, "confuse", "enemy", 96));
         BattleFighter player = Assert.IsType<BattleFighter>(flow.State.ActivePlayerFighter);
         BattleFighter enemy = Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter);
-        var rng = new SequenceRng(127, 0);
+        var rng = new SequenceRng(127, 2500, 0, 3500);
 
         bool spent = flow.Choose(BattleCommand.Item, 0x56, rng);
 
@@ -359,7 +407,7 @@ public sealed class BattleItemUseTests
         Assert.NotEqual(0, player.Flags & FighterFlags.Confused);
         Assert.Equal(96, enemy.Confusion);
         Assert.Equal(96, player.Confusion);
-        Assert.Collection(rng.Draws, value => Assert.Equal(127, value), value => Assert.Equal(0, value));
+        Assert.Equal([127, 2500, 0, 3500], rng.Draws);
         Assert.Equal(BattleFlowPhase.EnemyTurn, flow.Phase);
         Assert.Equal(1, flow.ItemStock[0x56]);
     }
@@ -416,22 +464,23 @@ public sealed class BattleItemUseTests
         Assert.Equal(0, rng.Calls);
     }
 
-    /// <summary>Verifies that a repeated confusion refusal preserves target state, stock, phase, and the shared random stream.</summary>
+    /// <summary>Verifies a confused target still receives an eligible item attempt.</summary>
     [Fact]
-    public void Choose_ConfuseItemAgainstConfusedEnemy_IsRefusedWithoutRandomMutation()
+    public void Choose_ConfuseItemAgainstConfusedEnemy_ConsumesStockAndRefreshes()
     {
         BattleFlowController flow = CreateFlow(new BattleItem(0x56, "confuse", "enemy", 96));
         BattleFighter enemy = Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter);
         enemy.Flags |= FighterFlags.Confused;
-        var rng = new CountingRng();
+        var rng = new SequenceRng(1, 2500, 1);
 
         bool spent = flow.Choose(BattleCommand.Item, 0x56, rng);
 
-        Assert.False(spent);
+        Assert.True(spent);
         Assert.NotEqual(0, enemy.Flags & FighterFlags.Confused);
-        Assert.Equal(BattleFlowPhase.PlayerCommand, flow.Phase);
-        Assert.Equal(2, flow.ItemStock[0x56]);
-        Assert.Equal(0, rng.Calls);
+        Assert.Equal(96, enemy.Confusion);
+        Assert.Equal(BattleFlowPhase.EnemyTurn, flow.Phase);
+        Assert.Equal(1, flow.ItemStock[0x56]);
+        Assert.Equal([1, 2500, 1], rng.Draws);
     }
 
     /// <summary>Verifies that the qualified item technique resolves from the started flow catalogue, damages the enemy, and consumes one item.</summary>
@@ -493,6 +542,8 @@ public sealed class BattleItemUseTests
         BattleFighter firstEnemy = Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter);
 
         Assert.True(flow.Choose(BattleCommand.Item, 0x5A, new FixedRng()));
+        Assert.Null(flow.PendingSequenceContext);
+        Assert.NotEqual(BattleFlowPhase.ActionSequence, flow.Phase);
 
         Assert.Equal(0, firstEnemy.Hp);
         Assert.Equal(1, flow.State.ActiveEnemy);
@@ -516,6 +567,21 @@ public sealed class BattleItemUseTests
         Assert.Equal(BattleFlowPhase.PlayerCommand, flow.Phase);
         Assert.Equal(2, flow.ItemStock[0x5A]);
         Assert.Equal(0, rng.Calls);
+    }
+
+    [Fact]
+    public void ItemTechnique_LethalDamageLeavesKnockoutPendingUntilAnnouncement()
+    {
+        var item = new BattleItem(0x5A, "itemTech", "enemy", 0);
+        BattleFlowController flow = CreateFlow(item, itemTechniquePower: 1000);
+        BattleFighter enemy = Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter);
+        enemy.Hp = 1;
+        enemy.Flags = FighterFlags.NoSwitch;
+
+        Assert.True(flow.State.PlayerItem(item, new FixedRng()));
+        Assert.Equal(0, enemy.Hp);
+        Assert.Equal(FighterFlags.NoSwitch, enemy.Flags);
+        Assert.Equal(BattleOutcome.None, flow.State.Outcome);
     }
 
     /// <summary>Verifies that item 0x5A with zero stock is refused before it can damage, advance phase, or draw randomness.</summary>

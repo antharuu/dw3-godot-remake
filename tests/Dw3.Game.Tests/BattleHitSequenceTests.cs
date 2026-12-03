@@ -46,7 +46,67 @@ public sealed class BattleHitSequenceTests
         Assert.Equal(BattleOutcome.Won, state.Outcome);
     }
 
-    /// <summary>Verifies that a counter is one reaction, clears its charge and never advances the enemy turn.</summary>
+    [Theory]
+    [InlineData(false, BattleConst.TechPhysical)]
+    [InlineData(true, BattleConst.TechPhysical)]
+    [InlineData(false, BattleConst.TechMagic)]
+    [InlineData(true, BattleConst.TechMagic)]
+    public void PlayerTechnique_SleepingEnemyDoesNotCounter(bool wasAsleep, int icon)
+    {
+        BattleState state = CreateState(enemyHp: 100);
+        BattleFighter enemy = state.ActiveEnemyFighter!;
+        enemy.Counter = new BattleTableAction(1, 3, 0);
+        enemy.Techs = [77, 0, 0];
+        state.Techs = new Dictionary<int, TechData> { [77] = new TechData { Accuracy = 128, EffectPower = 64 } };
+        if (wasAsleep)
+        {
+            enemy.Flags |= FighterFlags.Asleep;
+            enemy.Sleep = 255;
+        }
+
+        int hp = state.ActivePlayerFighter!.Hp;
+        var tech = new TechData { Icon = icon, Accuracy = 128, Power = 1, Effect = wasAsleep ? 0 : BattleTechniqueEffect.Sleep, EffectChance = 127, EffectPower = 20 };
+        Assert.True(state.PlayerTechnique(tech, wasAsleep ? new SequenceRng(0, 127, 0) : new SequenceRng(0, 0, 0)));
+        Assert.NotEqual(0, enemy.Flags & FighterFlags.Asleep);
+        Assert.Equal(hp, state.ActivePlayerFighter.Hp);
+        Assert.DoesNotContain(state.LastHitEvents, hit => hit.IsCounter);
+    }
+
+    [Fact]
+    public void PlayerTechnique_EnemyWokenByHitDoesNotCounter()
+    {
+        BattleState state = CreateState(enemyHp: 100);
+        BattleFighter enemy = state.ActiveEnemyFighter!;
+        enemy.Counter = new BattleTableAction(1, 3, 0);
+        enemy.Techs = [77, 0, 0];
+        enemy.Flags |= FighterFlags.Asleep;
+        enemy.Sleep = 1;
+        state.Techs = new Dictionary<int, TechData> { [77] = new TechData { Accuracy = 128, EffectPower = 64 } };
+        int hp = state.ActivePlayerFighter!.Hp;
+        var tech = new TechData { Icon = BattleConst.TechPhysical, Accuracy = 128, Power = 1 };
+        Assert.True(state.PlayerTechnique(tech, new SequenceRng(0, 0, 0)));
+        Assert.Equal(0, enemy.Flags & FighterFlags.Asleep);
+        Assert.Equal(hp, state.ActivePlayerFighter.Hp);
+        Assert.DoesNotContain(state.LastHitEvents, hit => hit.IsCounter);
+    }
+
+    [Theory]
+    [InlineData(BattleConst.TechPhysical, true)]
+    [InlineData(BattleConst.TechMagic, false)]
+    public void PlayerTechnique_CounterOnlyForPhysical(int icon, bool counterExpected)
+    {
+        BattleState state = CreateState(enemyHp: 100);
+        BattleFighter enemy = state.ActiveEnemyFighter!;
+        enemy.Counter = new BattleTableAction(1, 3, 0);
+        enemy.Techs = [77, 0, 0];
+        state.Techs = new Dictionary<int, TechData> { [77] = new TechData { Accuracy = 128, EffectPower = 64 } };
+        int hp = state.ActivePlayerFighter!.Hp;
+        Assert.True(state.PlayerTechnique(new TechData { Icon = icon, Accuracy = 128, Power = 30 }, new SequenceRng(0, 0, 0)));
+        Assert.True(state.Enemies[0]!.Hp < 100);
+        Assert.Equal(counterExpected, state.LastHitEvents.Any(hit => hit.IsCounter));
+        Assert.Equal(counterExpected, state.ActivePlayerFighter.Hp < hp);
+    }
+
     [Fact]
     public void PlayerAttack_CounterReaction_ClearsChargeWithoutCreatingAnEnemyTurn()
     {
@@ -174,6 +234,9 @@ public sealed class BattleHitSequenceTests
             Mp = 7,
             Power = 80,
         };
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        Assert.True(state.PlayerAttack(new TechData { Accuracy = 0 }, new SequenceRng(127)));
+        Assert.Equal(BattleSide.Enemy, state.NextActor);
 
         Assert.True(state.EnemyTechnique(primary, new SequenceRng(0, 0)));
 

@@ -13,12 +13,27 @@ public static class BattlePairTechniqueConsumer
         ArgumentNullException.ThrowIfNull(flow);
         ArgumentNullException.ThrowIfNull(rng);
         if (flow.Phase != BattleFlowPhase.PlayerCommand
-            || !BattlePairTechniqueSelection.TryResolve(flow, incomingSlot, out PairTechniqueDefinition? definition, out TechData? technique, out int incomingNameId)
-            || !flow.State.PlayerPairTechnique(incomingSlot, definition, incomingNameId, technique, rng))
+            || !flow.PreparePairTurn(rng)
+            || !BattlePairTechniqueSelection.TryResolve(flow, incomingSlot, out PairTechniqueDefinition? definition, out TechData? technique, out int incomingNameId))
         {
             return false;
         }
 
+        if (flow.State.TryLosePlayerTurnToParalysis(rng))
+        {
+            flow.AdvanceAfterPairTechnique();
+            return true;
+        }
+
+        int attackerId = flow.State.ActivePlayerFighter?.Id ?? 0;
+        int targetId = flow.State.ActiveEnemyFighter?.Id ?? 0;
+        flow.SequencePresentation.Capture(flow.State);
+        if (!flow.State.PlayerPairTechnique(incomingSlot, definition, incomingNameId, technique, rng))
+        {
+            return false;
+        }
+
+        flow.CapturePairSequence(technique, attackerId, targetId);
         flow.AdvanceAfterPairTechnique();
         return true;
     }

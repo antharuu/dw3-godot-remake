@@ -72,7 +72,7 @@ public sealed class BattlePoisonStatusTests
         BattleState state = CreateState(enemyHp: 5);
         Assert.True(state.InflictPoison(BattleSide.Player, chance: 127, power: 20, new SequenceRng(0)));
 
-        for (var round = 0; round < 6; round++)
+        for (var round = 0; round < 6 && state.Outcome == BattleOutcome.None; round++)
         {
             AdvanceOneRound(state);
         }
@@ -81,6 +81,9 @@ public sealed class BattlePoisonStatusTests
         Assert.Equal(0, enemy.Hp);
         Assert.Equal(0, enemy.Flags & FighterFlags.Poisoned);
         Assert.Equal(BattleOutcome.Won, state.Outcome);
+        var scheduler = (BattleTurnScheduler)typeof(BattleState).GetField("_turnScheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(state)!;
+        var events = (BattleScheduledEvent?[])typeof(BattleTurnScheduler).GetField("_events", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(scheduler)!;
+        Assert.DoesNotContain(events.OfType<BattleScheduledEvent>(), e => e.Kind == BattleScheduledEventKind.PoisonDamage && e.Side == BattleSide.Enemy && e.FighterSlot == 0);
     }
 
     /// <summary>Verifies that periodic damage uses the same enemy-reserve relay as an offensive knock-out.</summary>
@@ -104,8 +107,12 @@ public sealed class BattlePoisonStatusTests
 
     private static void AdvanceOneRound(BattleState state)
     {
-        Assert.True(state.PlayerSwitch(state.ActivePlayer == 0 ? 1 : 0));
-        state.EnemyAttack(new TechData { Power = 0 }, new SequenceRng());
+        var scheduler = (BattleTurnScheduler)typeof(BattleState).GetField("_turnScheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(state)!;
+        Assert.True(state.PlayerSwitch(state.ActivePlayer == 0 ? 1 : 0), $"clock={scheduler.Elapsed}, next={scheduler.NextKind}, delay={scheduler.NextDueDelay}, outcome={state.Outcome}, enemyHp={state.Enemies[0]?.Hp}");
+        if (state.Outcome == BattleOutcome.None)
+        {
+            state.EnemyAttack(new TechData { Power = 0 }, new SequenceRng());
+        }
     }
 
     private static BattleState CreateState(int enemyHp = 100, int enemyPoisonResistance = 0)

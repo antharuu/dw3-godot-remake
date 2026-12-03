@@ -22,9 +22,10 @@ public sealed class BattleModifierTests
     [Fact]
     public void StatModifierCapsAtHalfBelowBaseAndDoesNotContaminatePartner()
     {
-        BattleState state = CreateState();
+        BattleState state = CreateState(openingRoll: 127);
 
         Assert.True(state.ApplyStatModifier(BattleSide.Player, 0, BattleStat.Defense, -128, new SequenceRng()));
+        Assert.Equal(BattleSide.Player, state.NextActor);
         Assert.True(state.PlayerSwitch(1));
 
         Assert.Equal(-25, state.Players[0]!.Boosts[1]);
@@ -35,10 +36,11 @@ public sealed class BattleModifierTests
     [Fact]
     public void ChargeChangesDamageAndIsConsumedByTheNextTechnique()
     {
-        BattleState state = CreateState();
+        BattleState state = CreateState(openingRoll: 127);
         var tech = new TechData { Power = 10, Icon = BattleConst.TechPhysical, Mp = 0, Accuracy = 128 };
 
         state.SetCharge(BattleSide.Player, 64);
+        Assert.Equal(BattleSide.Player, state.NextActor);
         Assert.True(state.PlayerTechnique(tech, new SequenceRng()));
 
         Assert.Equal(80, state.Enemies[0]!.Hp);
@@ -49,9 +51,10 @@ public sealed class BattleModifierTests
     [Fact]
     public void FormChangeRefreshesCurrentFormWithoutDroppingBattleModifier()
     {
-        BattleState state = CreateState(formAttack: 90);
+        BattleState state = CreateState(formAttack: 90, openingRoll: 127);
 
         Assert.True(state.ApplyStatModifier(BattleSide.Player, 0, BattleStat.Attack, 64, new SequenceRng()));
+        Assert.Equal(BattleSide.Player, state.NextActor);
         Assert.True(state.PlayerDigivolve(2));
 
         Assert.Equal(25, state.Players[0]!.Boosts[0]);
@@ -61,14 +64,36 @@ public sealed class BattleModifierTests
     [Fact]
     public void StatModifierExpiresWithoutChangingThePartnerSnapshot()
     {
-        BattleState state = CreateState();
+        BattleState state = CreateState(openingRoll: 127);
         var tech = new TechData { Power = 1, Icon = BattleConst.TechPhysical, Accuracy = 128 };
 
         Assert.True(state.ApplyStatModifier(BattleSide.Player, 0, BattleStat.Attack, 64, new SequenceRng()));
-        _ = state.PlayerAttack(tech, new SequenceRng());
-        _ = state.PlayerAttack(tech, new SequenceRng());
-        _ = state.PlayerAttack(tech, new SequenceRng());
+        Assert.Equal(25, state.Players[0]!.Boosts[0]);
+        bool expired = false;
+        for (var playerActions = 0; playerActions < 3; playerActions++)
+        {
+            for (var enemyActions = 0; enemyActions < 8 && state.NextActor == BattleSide.Enemy; enemyActions++)
+            {
+                Assert.Equal(EnemyDecision.None, state.RunEnemyTurn(new SequenceRng()));
+                if (expired)
+                {
+                    Assert.Equal(0, state.Players[0]!.Boosts[0]);
+                }
 
+                expired |= state.Players[0]!.Boosts[0] == 0;
+            }
+
+            Assert.Equal(BattleSide.Player, state.NextActor);
+            Assert.True(state.PlayerAttack(tech, new SequenceRng()));
+            if (expired)
+            {
+                Assert.Equal(0, state.Players[0]!.Boosts[0]);
+            }
+
+            expired |= state.Players[0]!.Boosts[0] == 0;
+        }
+
+        Assert.True(expired);
         Assert.Equal(0, state.Players[0]!.Boosts[0]);
         Assert.Equal(50, state.Players[0]!.Stats.Stats[BattleStat.Attack]);
     }
@@ -210,7 +235,7 @@ public sealed class BattleModifierTests
         Assert.Equal(0, state.Players[0]!.Boosts[0]);
     }
 
-    private static BattleState CreateState(int formAttack = 0)
+    private static BattleState CreateState(int formAttack = 0, int openingRoll = 0)
     {
         var baseStats = new BattleStats();
         baseStats.Stats[BattleStat.Attack] = 50;
@@ -226,7 +251,7 @@ public sealed class BattleModifierTests
         setup.Partners[0] = new PartnerSeed { Id = 1, Hp = 100, MaxHp = 100, Mp = 20, MaxMp = 20, Stats = baseStats, FormStats = new Dictionary<int, BattleStats> { [2] = formStats } };
         setup.Partners[1] = new PartnerSeed { Id = 3, Hp = 100, MaxHp = 100, Mp = 20, MaxMp = 20, Stats = baseStats };
         setup.Enemies[0] = new BattleEnemy { Fighter = 4, Hp = 100, Mp = 20, Strength = 16, BaseStats = baseStats };
-        return BattleState.InitFighters(setup, digimon: 1, new SequenceRng());
+        return BattleState.InitFighters(setup, digimon: 1, new SequenceRng(openingRoll));
     }
 
     private sealed class SequenceRng(params int[] values) : IBattleRng

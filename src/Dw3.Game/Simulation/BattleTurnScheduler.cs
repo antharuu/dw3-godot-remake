@@ -5,6 +5,7 @@ public sealed class BattleTurnScheduler
 {
     private const int Capacity = 99;
     private readonly BattleScheduledEvent?[] _events = new BattleScheduledEvent?[Capacity];
+    private readonly int[] _generations = new int[Capacity];
 
     /// <summary>Gets elapsed battle-time units removed from popped events.</summary>
     public int Elapsed { get; private set; }
@@ -17,6 +18,9 @@ public sealed class BattleTurnScheduler
 
     /// <summary>Gets the kind of the next queued event without consuming it.</summary>
     public BattleScheduledEventKind NextKind => EventAt(FindNextIndex()).Kind;
+
+    /// <summary>Gets a value indicating whether a fighter knockout is awaiting announcement.</summary>
+    internal bool HasPendingKnockout => _events.Any(item => item?.Kind == BattleScheduledEventKind.KnockOut);
 
     /// <summary>Clears the queue and initializes the normal or ambush opening.</summary>
     /// <param name="playerSpeed">Active player speed.</param>
@@ -54,7 +58,7 @@ public sealed class BattleTurnScheduler
     public void EnqueueTurn(BattleSide side, int delay)
     {
         RemovePendingTurn(side);
-        Add(new BattleScheduledEvent(BattleTurnSchedulerRules.TurnKind(side), side, Math.Max(delay, 0)));
+        BattleTurnSchedulerRules.AddIfSpace(Count, Capacity, () => Add(new BattleScheduledEvent(BattleTurnSchedulerRules.TurnKind(side), side, Math.Max(delay, 0))));
     }
 
     /// <summary>Calculates and enqueues one action-family turn.</summary>
@@ -76,7 +80,10 @@ public sealed class BattleTurnScheduler
     {
         int shift = Math.Max(requestedDelay, 2);
         ShiftAll(shift);
-        Add(new BattleScheduledEvent(kind, side, 1, fighterSlot));
+        if (Count < Capacity)
+        {
+            Add(new BattleScheduledEvent(kind, side, 1, fighterSlot));
+        }
     }
 
     /// <summary>Queues the active partner's source-priority forced return to its base form.</summary>
@@ -96,8 +103,14 @@ public sealed class BattleTurnScheduler
     /// <param name="power">Stored poison strength.</param>
     public void EnqueuePoison(BattleSide side, int fighterSlot, int power)
     {
-        Remove(BattleScheduledEventKind.PoisonDamage, side, fighterSlot);
-        Add(new BattleScheduledEvent(BattleScheduledEventKind.PoisonDamage, side, 1000, fighterSlot, power));
+        int existing = Find(BattleScheduledEventKind.PoisonDamage, side, fighterSlot);
+        if (existing >= 0 && _events[existing] is { } scheduled)
+        {
+            _events[existing] = scheduled with { Value = power };
+            return;
+        }
+
+        BattleTurnSchedulerRules.AddIfSpace(Count, Capacity, () => Add(new BattleScheduledEvent(BattleScheduledEventKind.PoisonDamage, side, 1000, fighterSlot, power)));
     }
 
     /// <summary>Removes a fighter's pending poison damage event.</summary>
@@ -118,7 +131,10 @@ public sealed class BattleTurnScheduler
             return;
         }
 
-        Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecovery, side, 1000, fighterSlot, 0xBD));
+        if (Count < Capacity)
+        {
+            Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecovery, side, 1000, fighterSlot, 0xBD));
+        }
     }
 
     /// <summary>Arms baseline equipment recovery for one stable fighter slot.</summary>
@@ -129,11 +145,26 @@ public sealed class BattleTurnScheduler
         int existing = Find(BattleScheduledEventKind.AutoRecovery, side, fighterSlot);
         if (existing >= 0 && _events[existing] is { } scheduled)
         {
-            _events[existing] = scheduled with { Value = 0 };
+            _events[existing] = scheduled with { Value = 0xBD };
             return;
         }
 
-        Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecovery, side, 1000, fighterSlot));
+        if (Count < Capacity)
+        {
+            Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecovery, side, 1000, fighterSlot));
+        }
+    }
+
+    /// <summary>Restores equipment mode only on an already queued recovery event.</summary>
+    /// <param name="side">Side containing the target.</param>
+    /// <param name="fighterSlot">Stable target slot.</param>
+    public void RestoreEquipmentRecovery(BattleSide side, int fighterSlot)
+    {
+        int existing = Find(BattleScheduledEventKind.AutoRecovery, side, fighterSlot);
+        if (existing >= 0 && _events[existing] is { } scheduled)
+        {
+            _events[existing] = scheduled with { Value = 0 };
+        }
     }
 
     /// <summary>Removes the recurring recovery associated with one stable fighter slot.</summary>
@@ -142,14 +173,39 @@ public sealed class BattleTurnScheduler
     public void RemoveAutoRecovery(BattleSide side, int fighterSlot) =>
         Remove(BattleScheduledEventKind.AutoRecovery, side, fighterSlot);
 
-    /// <summary>Creates or refreshes the side-wide expiry of item-tech 0xBD.</summary>
+    /// <summary>Removes events owned by a knocked-out fighter without moving other queue slots.</summary>
+    /// <param name="side">Fighter side.</param>
+    /// <param name="fighterSlot">Stable fighter slot.</param>
+    public void RemoveFighterEvents(BattleSide side, int fighterSlot)
+    {
+        for (var index = 0; index < Capacity; index++)
+        {
+            if (_events[index] is { } item && item.Side == side && item.FighterSlot == fighterSlot)
+            {
+                _events[index] = null;
+                Count--;
+            }
+        }
+    }
+
+    /// <summary>Creates an expiry for the target or refreshes the side's fixed lookup slot.</summary>
     /// <param name="side">Side whose item recovery expires.</param>
     /// <param name="fighterSlot">Stable target slot selected when the item was used.</param>
     /// <param name="delay">Source-qualified delay until expiry.</param>
     public void EnqueueAutoRecoveryEnd(BattleSide side, int fighterSlot, int delay)
     {
-        Remove(BattleScheduledEventKind.AutoRecoveryEnd, side, fighterSlot);
-        Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecoveryEnd, side, Math.Max(delay, 0), fighterSlot));
+        int lookupSlot = side == BattleSide.Player ? 0 : 1;
+        int existing = Find(BattleScheduledEventKind.AutoRecoveryEnd, side, lookupSlot);
+        if (existing >= 0 && _events[existing] is { } scheduled)
+        {
+            _events[existing] = scheduled with { Delay = Math.Max(delay, 0) };
+            return;
+        }
+
+        if (Count < Capacity)
+        {
+            Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecoveryEnd, side, Math.Max(delay, 0), fighterSlot));
+        }
     }
 
     /// <summary>Creates or refreshes a control-status expiry for one fighter.</summary>
@@ -159,8 +215,15 @@ public sealed class BattleTurnScheduler
     /// <param name="delay">Qualified delay until the status ends.</param>
     public void EnqueueControlExpiry(BattleScheduledEventKind kind, BattleSide side, int fighterSlot, int delay)
     {
+        int existing = Find(kind, side, fighterSlot);
+        if (BattleTurnSchedulerRules.RefreshesInPlace(kind) && existing >= 0 && _events[existing] is { } scheduled)
+        {
+            _events[existing] = scheduled with { Delay = Math.Max(delay, 0) };
+            return;
+        }
+
         Remove(kind, side, fighterSlot);
-        Add(new BattleScheduledEvent(kind, side, Math.Max(delay, 0), fighterSlot));
+        BattleTurnSchedulerRules.AddIfSpace(Count, Capacity, () => Add(new BattleScheduledEvent(kind, side, Math.Max(delay, 0), fighterSlot)));
     }
 
     /// <summary>Creates or refreshes the pending expiry of the battle's temporary field boost.</summary>
@@ -193,6 +256,14 @@ public sealed class BattleTurnScheduler
         return next;
     }
 
+    /// <summary>Advances a due recurring recovery without changing its physical queue slot.</summary>
+    /// <returns>The selected recovery event before advancing time.</returns>
+    public BattleScheduledEvent AdvanceRecovery() => AdvancePeriodic(BattleScheduledEventKind.AutoRecovery);
+
+    /// <summary>Advances a due poison tick while retaining its queue slot.</summary>
+    /// <returns>The selected poison event before advancing time.</returns>
+    public BattleScheduledEvent AdvancePoison() => AdvancePeriodic(BattleScheduledEventKind.PoisonDamage);
+
     /// <summary>Gets the side of the next queued turn without mutating elapsed time.</summary>
     /// <returns>The next turn side.</returns>
     public BattleSide PeekNextTurnSide() => EventAt(FindNextIndex()).Side;
@@ -202,6 +273,80 @@ public sealed class BattleTurnScheduler
     /// <returns>Relative delay, or zero when no turn is pending.</returns>
     public int RemainingTurnDelay(BattleSide side) =>
         _events.FirstOrDefault(item => item?.Kind == BattleTurnSchedulerRules.TurnKind(side)).GetValueOrDefault().Delay;
+
+    /// <summary>Checks whether the next selected event belongs to the given side.</summary>
+    /// <param name="side">Side attempting an action.</param>
+    /// <returns>Whether its turn is selected, without changing the queue.</returns>
+    internal bool IsNextTurn(BattleSide side) => Count > 0 && NextKind == BattleTurnSchedulerRules.TurnKind(side);
+
+    /// <summary>Tests whether a defense expiry can refresh or occupy a free slot.</summary>
+    /// <param name="fighterSlot">Player slot receiving the expiry.</param>
+    /// <returns>Whether insertion or refresh is possible.</returns>
+    internal bool CanScheduleDefenseExpiry(int fighterSlot) => BattleTurnSchedulerRules.CanScheduleDefenseExpiry(_events, Count, fighterSlot);
+
+    /// <summary>Removes the first matching event while preserving duplicate slots.</summary>
+    /// <param name="kind">Status event kind.</param>
+    /// <param name="side">Owning side.</param>
+    /// <param name="fighterSlot">Stable fighter slot.</param>
+    internal void RemoveFirstStatus(BattleScheduledEventKind kind, BattleSide side, int fighterSlot) =>
+        Count -= BattleTurnSchedulerRules.RemoveFirstStatus(_events, kind, side, fighterSlot);
+
+    /// <summary>Removes a side's pending turn without touching other event identities.</summary>
+    /// <param name="side">Side whose turn is being replaced.</param>
+    internal void DiscardPendingTurn(BattleSide side) => RemovePendingTurn(side);
+
+    /// <summary>Captures the next turn's physical identity before resolving an action.</summary>
+    /// <param name="side">Executing side.</param>
+    /// <param name="fighterSlot">Executing fighter's stable slot.</param>
+    /// <returns>The current turn's identity, or null when the next event is not that side's turn.</returns>
+    internal BattleTurnLease? CaptureNextTurn(BattleSide side, int fighterSlot)
+    {
+        if (Count == 0)
+        {
+            return null;
+        }
+
+        int index = FindNextIndex();
+        BattleScheduledEvent item = EventAt(index);
+        return BattleTurnLease.Create(item, index, _generations[index], side, fighterSlot, Elapsed);
+    }
+
+    /// <summary>Consumes an unchanged physical turn captured before action resolution.</summary>
+    /// <param name="lease">Identity of the turn to consume.</param>
+    internal void ConsumeCapturedTurn(BattleTurnLease lease)
+    {
+        lease.RequireCurrent(_events[lease.Index], _generations[lease.Index]);
+
+        int elapsed = Math.Max(0, lease.DueAt - Elapsed);
+        Elapsed += elapsed;
+        ReduceAll(elapsed);
+        _events[lease.Index] = null;
+        Count--;
+    }
+
+    /// <summary>Finds a queued item recovery, preferring an indicated target when still present.</summary>
+    /// <param name="preferred">Previously observed target, if any.</param>
+    /// <returns>A queued item recovery, or null when none exists.</returns>
+    internal BattleAutoRecovery? PendingItemRecovery(BattleAutoRecovery? preferred) =>
+        BattleTurnSchedulerRules.PendingItemRecovery(_events, preferred);
+
+    /// <summary>Advances a periodic event in its existing queue slot.</summary>
+    /// <param name="kind">Expected periodic event kind.</param>
+    /// <returns>The selected event before advancing time.</returns>
+    private BattleScheduledEvent AdvancePeriodic(BattleScheduledEventKind kind)
+    {
+        int index = FindNextIndex();
+        BattleScheduledEvent current = EventAt(index);
+        if (current.Kind != kind)
+        {
+            throw new InvalidOperationException("The next event has an unexpected kind.");
+        }
+
+        Elapsed += current.Delay;
+        ReduceAll(current.Delay);
+        _events[index] = current with { Delay = 1000 };
+        return current;
+    }
 
     /// <summary>Clears events and elapsed simulation time.</summary>
     private void Reset()
@@ -342,6 +487,7 @@ public sealed class BattleTurnScheduler
         }
 
         _events[free] = item;
+        _generations[free]++;
         Count++;
     }
 }

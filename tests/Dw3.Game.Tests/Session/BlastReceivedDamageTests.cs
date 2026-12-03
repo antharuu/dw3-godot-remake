@@ -48,6 +48,9 @@ public sealed class BlastReceivedDamageTests
         using var fixture = new BlastProductionFixture();
         BattleFlowController flow = fixture.Build();
         var tech = new TechData { Accuracy = 128, Power = 30, Effect = BattleTechniqueEffect.MultiHit, HitCount = 2 };
+        Assert.Equal(BattleSide.Player, flow.State.NextActor);
+        Assert.True(flow.State.PlayerAttack(new TechData { Accuracy = 0 }, new BlastProductionFixture.Rng(127)));
+        Assert.Equal(BattleSide.Enemy, flow.State.NextActor);
         Assert.True(flow.State.EnemyTechnique(tech, new BlastProductionFixture.Rng()));
         Assert.Equal(2, flow.State.LastHitEvents.Count);
         Assert.Equal(240, flow.State.ActivePlayerFighter!.Hp);

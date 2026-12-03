@@ -40,11 +40,11 @@ internal static class NativeOffensiveItemMatrixProof
     /// <summary>Confusion succeeds on an odd draw, backfires on a zero quarter draw, then both expire through the status consumer.</summary>
     private static void Confuse()
     {
-        using var session = new NativeMenuSession(includeOffensiveItems: true, fixture: new(RngScript: [127, 0]));
+        using var session = new NativeMenuSession(includeOffensiveItems: true, fixture: new(RngScript: [127, 2100, 0, 3100]));
         BattleFighter player = session.Player;
         BattleFighter enemy = session.Enemy;
         string before = $"enemy-confused={Confused(enemy)} player-confused={Confused(player)}";
-        string action = NativeTurnDriver.UseItemObserved(session, 0x56, "[127,0]");
+        string action = NativeTurnDriver.UseItemObserved(session, 0x56, "[127,2100,0,3100]");
         ProbeRequirement.Require(Confused(enemy) && Confused(player) && enemy.Confusion == 96 && player.Confusion == 96, $"confusion vector 96/96 with backfire failed {enemy.Confusion}/{player.Confusion}");
         string after = $"enemy-confusion={enemy.Confusion} player-confusion={player.Confusion}";
         int steps = NativeTurnDriver.AdvanceUntil(session, () => !Confused(enemy) && !Confused(player), ExpirySteps);

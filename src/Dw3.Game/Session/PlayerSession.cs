@@ -106,6 +106,10 @@ public sealed class PlayerSession
         for (var index = 0; index < Partners.Length; index++)
         {
             party[index] = Partners[index]?.BattleSeed;
+            if (party[index] is { } seed && Partners[index] is { } partner)
+            {
+                seed.HasRecoveryEquipment = partner.EquipmentIds.Skip(4).Take(2).Contains(0x140);
+            }
         }
 
         return party;

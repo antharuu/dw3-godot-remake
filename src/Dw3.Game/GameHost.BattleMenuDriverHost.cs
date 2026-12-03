@@ -60,6 +60,7 @@ public partial class GameHost
     private void ConfirmSwitch()
     {
         _battleSwitchForced = false;
+        _battleMenu.OpenRoot(BattleFlow.RootMenuLines());
         QuietLog.Info($"battle-menu switch player={_battleSwitchPartner} action=5 consumes_turn=true");
     }
 
@@ -67,6 +68,7 @@ public partial class GameHost
     private void ConfirmPair()
     {
         _battleSwitchForced = false;
+        _battleMenu.OpenRoot(BattleFlow.RootMenuLines());
         QuietLog.Info($"battle-menu pair player={_battleSwitchPartner} consumes_turn=true");
     }
 

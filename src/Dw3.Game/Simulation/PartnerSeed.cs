@@ -8,6 +8,9 @@ namespace Dw3Production.Simulation;
 /// </summary>
 public sealed class PartnerSeed
 {
+    /// <summary>Gets or sets a value indicating whether recovery equipment is present in the qualified accessory slots.</summary>
+    public bool HasRecoveryEquipment { get; set; }
+
     /// <summary>Gets or sets the partner's Digimon id, from its entry in the Digimon table. For slot 0 the battle may override it with the Digimon the partner currently is.</summary>
     public int Id { get; set; }
 

@@ -32,6 +32,9 @@ public sealed class BattleOutcomeTransitionTests
     public void EnemyAttack_KnocksOutFinalPartner_SetsLostOutcome()
     {
         BattleState state = CreateState(withPlayerReserve: false);
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        Assert.True(state.PlayerAttack(new TechData { Accuracy = 0 }, new SequenceRng(127)));
+        Assert.Equal(BattleSide.Enemy, state.NextActor);
 
         state.EnemyAttack(new TechData { Accuracy = 128, Power = 10000 }, new SequenceRng(0, 0));
 
@@ -47,6 +50,9 @@ public sealed class BattleOutcomeTransitionTests
         BattleState enemyState = CreateState(withPlayerReserve: false);
 
         Assert.True(playerState.PlayerFlee(new SequenceRng(0)));
+        Assert.Equal(BattleSide.Player, enemyState.NextActor);
+        Assert.True(enemyState.PlayerAttack(new TechData { Accuracy = 0 }, new SequenceRng(127)));
+        Assert.Equal(BattleSide.Enemy, enemyState.NextActor);
         Assert.True(enemyState.EnemyRunAway(new SequenceRng(0)));
 
         Assert.Equal(BattleOutcome.PlayerFled, playerState.Outcome);

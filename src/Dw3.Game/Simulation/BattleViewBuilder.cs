@@ -31,6 +31,11 @@ public static class BattleViewBuilder
             players = [.. flow.SequencePresentation.Players.Select(f => f with { Name = nameFor(f.Id) })];
             enemies = [.. flow.SequencePresentation.Enemies.Select(f => f with { Name = nameFor(f.Id) })];
         }
+        else if (flow.Phase == BattleFlowPhase.ActionSequence)
+        {
+            players = [.. players.Select((fighter, index) => fighter with { Active = flow.SequencePresentation.Players[index].Active })];
+            enemies = [.. enemies.Select((fighter, index) => fighter with { Active = flow.SequencePresentation.Enemies[index].Active })];
+        }
 
         BattleMenuView? visibleMenu = flow.Phase == BattleFlowPhase.PlayerCommand ? menu : null;
         return new BattleView(

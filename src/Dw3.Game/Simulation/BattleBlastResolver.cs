@@ -185,7 +185,7 @@ public static class BattleBlastResolver
         {
             BattleScheduledEventKind expiry = kind == BattleActionDelayKind.Paralysis
                 ? BattleScheduledEventKind.ParalysisEnd : BattleScheduledEventKind.ConfusionEnd;
-            return BattleControlStatusRules.ExpiryDelay(expiry, fighter, state.ActiveEnemyFighter ?? throw new InvalidOperationException("Blast requires an opposing fighter."), state.LastControlStrength, rng);
+            return BattleControlStatusRules.ExpiryDelay(expiry, state.ActiveEnemyFighter ?? throw new InvalidOperationException("Blast requires an opposing fighter."), fighter, state.LastControlStrength, rng);
         }
 
         return BattleActionDelay.Calculate(kind, 0, 0, 0, rng);

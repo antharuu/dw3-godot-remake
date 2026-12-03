@@ -23,6 +23,7 @@ internal static class NativePairSwitchProof
             session.Flow.State.ActivePlayer == 1 && session.Flow.State.ActivePlayerFighter?.Id == 20,
             "voluntary switch did not activate the selected reserve");
         ProbeRequirement.Require(session.Flow.Phase == BattleFlowPhase.EnemyTurn, "voluntary switch did not spend one turn");
+        ProbeRequirement.Require(session.Menu.Menu == BattleMenuKind.Root, "accepted ordinary switch did not restore root");
         GD.Print("NATIVE_ROOT_MENU_PROOF PASS switch=voluntary active=20 input=host-three-pages");
     }
 
@@ -48,7 +49,29 @@ internal static class NativePairSwitchProof
             session.Flow.State.ActivePlayer == 1 && session.Flow.State.ActivePlayerFighter?.Id == 20 && session.Flow.State.Fought[1],
             "pair did not activate and credit the incoming partner");
         ProbeRequirement.Require(session.Flow.Phase == BattleFlowPhase.EnemyTurn, "pair did not spend one turn");
+        ProbeRequirement.Require(session.Menu.Menu == BattleMenuKind.Root, $"accepted pair retained submenu={session.Menu.Menu}");
+        session.EnemyAct();
+        ProbeRequirement.Require(session.Flow.Phase == BattleFlowPhase.PlayerCommand && session.Menu.Menu == BattleMenuKind.Root, "next player turn did not return to root");
         GD.Print("NATIVE_ROOT_MENU_PROOF PASS pair=qualified active=20 mp=both-once target=damaged input=host-three-pages");
+    }
+
+    /// <summary>Checks pair acceptance, paralysis and stale refusal through production input with an immediate next player turn.</summary>
+    public static void PairImmediateTurns()
+    {
+        PairImmediateTurn(paralyzed: false);
+        PairImmediateTurn(paralyzed: true);
+        PairStaleRefusal();
+        GD.Print("NATIVE_ROOT_MENU_PROOF PASS pair-reentry=immediate-paralysis-stale-refusal input=host-three-pages");
+    }
+
+    /// <summary>Checks refreshed root commands after enemy infliction or scheduled restriction expiry.</summary>
+    public static void RootStatusRefresh()
+    {
+        RootStatusCase(pair: false, expire: false);
+        RootStatusCase(pair: true, expire: false);
+        RootStatusCase(pair: false, expire: true);
+        RootStatusCase(pair: true, expire: true);
+        GD.Print("NATIVE_ROOT_MENU_PROOF PASS root-status=switch-pair-inflict-expire navigation=preserved");
     }
 
     /// <summary>Checks that invalid relations and insufficient MP remain disabled without consuming state or RNG.</summary>
@@ -72,7 +95,7 @@ internal static class NativePairSwitchProof
         using var session = new NativeMenuSession(flow, EmptyText(), EmptyItems());
 
         session.Flow.EnemyAct(session.Rng);
-        ProbeRequirement.Require(session.Player.IsKnockedOut && session.Flow.Phase == BattleFlowPhase.PlayerCommand, "enemy did not produce an active-player knockout with a reserve");
+        ProbeRequirement.Require(session.Player.IsKnockedOut && session.Flow.Phase == BattleFlowPhase.PlayerCommand, $"enemy did not produce an active-player knockout with a reserve hp={outgoing.Hp} phase={session.Flow.Phase} rng={session.Rng.DrawsSince(0)}");
         session.Tick();
         ProbeRequirement.Require(session.Menu.Menu == BattleMenuKind.Switch, "knockout did not open the forced switch page");
 
@@ -93,6 +116,90 @@ internal static class NativePairSwitchProof
             session.Flow.State.ActivePlayer == 1 && session.Flow.State.ActivePlayerFighter?.Id == 20 && session.Flow.Phase == BattleFlowPhase.EnemyTurn,
             "forced replacement did not activate the living reserve through host input");
         GD.Print("NATIVE_ROOT_MENU_PROOF PASS switch=forced ko=enemy-action cancel=depth-preserved active=20");
+    }
+
+    /// <summary>Checks one host path with an enemy status technique or expiry before the next player command.</summary>
+    /// <param name="pair">Whether to use the pair command rather than ordinary switching.</param>
+    /// <param name="expire">Whether the incoming fighter starts restricted and the restriction expires.</param>
+    private static void RootStatusCase(bool pair, bool expire)
+    {
+        using var session = new NativeMenuSession(BuildFlow(pairNameId: 99), EmptyText(), EmptyItems());
+        BattleFighter reserve = session.Flow.State.Players[1] ?? throw new InvalidOperationException("pair reserve missing");
+        session.Flow.EnforceDigivolutionCatalog = true;
+        reserve.MaxHp = 100000;
+        reserve.Hp = reserve.MaxHp;
+        if (expire)
+        {
+            reserve.Flags |= FighterFlags.NoSwitch;
+        }
+
+        OpenPairChoice(session);
+        if (pair)
+        {
+            session.Tap(Key.Down);
+        }
+
+        session.Tap(Key.Enter);
+        ProbeRequirement.Require(session.Flow.Phase == BattleFlowPhase.EnemyTurn, "status fixture did not reach enemy turn");
+        if (expire)
+        {
+            session.Flow.State.GetTechniqueScheduler().EnqueueControlExpiry(BattleScheduledEventKind.NoSwitchEnd, BattleSide.Player, 1, 1);
+        }
+        else
+        {
+            session.Enemy.Techs[1] = 43;
+            session.Enemy.Actions = [new BattleTableAction(2, 0, 0)];
+            session.Flow.State.Techs = new Dictionary<int, TechData>(session.Flow.Techs) { [43] = new TechData { Accuracy = 128, Power = 1, Effect = BattleTechniqueEffect.Sleep, EffectChance = 127, EffectPower = 64 } };
+        }
+
+        session.EnemyAct();
+        ProbeRequirement.Require(session.Flow.Phase == BattleFlowPhase.PlayerCommand, $"status fixture did not return to player pair={pair} expire={expire}");
+        ProbeRequirement.Require(expire ? (reserve.Flags & FighterFlags.NoSwitch) == 0 : (reserve.Flags & FighterFlags.Asleep) != 0, $"enemy status or expiry missing pair={pair} expire={expire} hp={reserve.Hp} flags={reserve.Flags} draws={session.Rng.DrawsSince(0)}");
+        session.Tick();
+        bool[] expected = expire ? [true, true, true, true, true, true] : [false, false, false, true, true, false];
+        ProbeRequirement.Require(session.Menu.Menu == BattleMenuKind.Root && session.Menu.Lines.Select(line => line.Enabled).SequenceEqual(expected), $"root status stale pair={pair} expire={expire}");
+        session.Tap(Key.Down);
+        ProbeRequirement.Require(session.Menu.Cursor == 1 && session.Menu.CanConfirm == session.Flow.RootMenuLines()[1].Enabled, $"root navigation stale pair={pair} expire={expire}");
+    }
+
+    /// <summary>Executes an accepted pair or loses its turn to paralysis before an immediate player turn.</summary>
+    /// <param name="paralyzed">Whether paralysis consumes the action.</param>
+    private static void PairImmediateTurn(bool paralyzed)
+    {
+        using var session = new NativeMenuSession(BuildFlow(pairNameId: 99), EmptyText(), EmptyItems());
+        session.Flow.EnforceDigivolutionCatalog = true;
+        OpenPairChoice(session);
+        session.Tap(Key.Down);
+        BattleTurnScheduler scheduler = session.Flow.State.GetTechniqueScheduler();
+        scheduler.EnqueueTurn(BattleSide.Enemy, 100000);
+        BattleFighter outgoing = session.Player;
+        BattleFighter incoming = session.Flow.State.Players[1] ?? throw new InvalidOperationException("pair reserve missing");
+        if (paralyzed)
+        {
+            outgoing.Flags |= FighterFlags.Paralyzed;
+            outgoing.Paralysis = 127;
+        }
+
+        session.Tap(Key.Enter);
+        ProbeRequirement.Require(session.Flow.Phase == BattleFlowPhase.PlayerCommand, $"immediate player turn missing paralysis={paralyzed}");
+        ProbeRequirement.Require(session.Menu.Menu == BattleMenuKind.Root, $"immediate player turn retained submenu={session.Menu.Menu} paralysis={paralyzed}");
+        ProbeRequirement.Require(outgoing.Mp == (paralyzed ? 50 : 43) && incoming.Mp == (paralyzed ? 50 : 43), $"pair costs differ paralysis={paralyzed}");
+        ProbeRequirement.Require(session.Flow.State.ActivePlayer == (paralyzed ? 0 : 1), $"wrong active player paralysis={paralyzed}");
+    }
+
+    /// <summary>Rejects a once-enabled pair after its selected reserve becomes unaffordable.</summary>
+    private static void PairStaleRefusal()
+    {
+        using var session = new NativeMenuSession(BuildFlow(pairNameId: 99), EmptyText(), EmptyItems());
+        OpenPairChoice(session);
+        session.Tap(Key.Down);
+        ProbeRequirement.Require(session.Menu.CanConfirm, "stale refusal row did not begin enabled");
+        BattleFighter reserve = session.Flow.State.Players[1] ?? throw new InvalidOperationException("pair reserve missing");
+        reserve.Mp = 0;
+        int before = session.Rng.Count;
+        session.Tap(Key.Enter);
+        ProbeRequirement.Require(session.Menu.Menu == BattleMenuKind.PairSwitch && session.Flow.Phase == BattleFlowPhase.PlayerCommand, "stale refusal closed or spent turn");
+        ProbeRequirement.Require(session.Player.Mp == 50 && reserve.Mp == 0 && session.Rng.Count == before, "stale refusal consumed MP or RNG");
     }
 
     /// <summary>Opens the source menu path root Change to reserve form to ordinary-or-pair choice.</summary>
@@ -131,15 +238,15 @@ internal static class NativePairSwitchProof
     private static BattleFlowController BuildFlow(int pairNameId = 0, bool enemyFirst = false)
     {
         var setup = new BattleSetup { AmbushChance = enemyFirst ? 128 : 0 };
-        setup.Partners[0] = Seed(10, enemyFirst ? 1 : 100, 50, enemyFirst ? 1 : 999);
-        setup.Partners[1] = Seed(20, 100, 50, enemyFirst ? 1 : 999);
+        setup.Partners[0] = Seed(10, enemyFirst ? 1 : 100, 50, enemyFirst ? 100 : 999);
+        setup.Partners[1] = Seed(20, 100, 50, enemyFirst ? 100 : 999);
         setup.Enemies[0] = new BattleEnemy
         {
             Fighter = 30,
             Hp = 100000,
             Mp = 0,
             Strength = 16,
-            BaseStats = Stats(enemyFirst ? 999 : 1),
+            BaseStats = Stats(enemyFirst ? 100 : 1),
             Techs = [42, 0, 0],
             Actions = [new BattleTableAction(1, 0, 0)],
         };

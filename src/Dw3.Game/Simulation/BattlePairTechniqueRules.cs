@@ -20,7 +20,7 @@ public static class BattlePairTechniqueRules
             && incomingSlot >= 0
             && !ReferenceEquals(active, incoming)
             && incomingNameId == definition.PartnerNameId
-            && (active.Flags & (FighterFlags.NoDigivolve | FighterFlags.Asleep)) == 0
+            && (active.Flags & (FighterFlags.NoDigivolve | FighterFlags.Asleep | FighterFlags.Confused)) == 0
             && (incoming.Flags & FighterFlags.NoDigivolve) == 0
             && active.Mp >= tech.Mp
             && incoming.Mp >= tech.Mp

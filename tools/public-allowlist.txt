@@ -1449,3 +1449,9 @@ src/Dw3.Game/Presentation/BattleRenderedPair.cs
 tests/Dw3.Game.Tests/BattleEntranceCallTests.cs
 tests/Dw3.Game.Tests/BattleReturnEntranceTriggerTests.cs
 tests/Dw3.Game.Tests/BattleGteProjectionTests.cs
+src/Dw3.Game/Simulation/BattleFullRestore.cs
+src/Dw3.Game/Simulation/BattleFullRestoreTechnique.cs
+src/Dw3.Game/Simulation/BattleTechniqueStatusDecision.cs
+src/Dw3.Game/Simulation/BattleTurnBoundary.cs
+src/Dw3.Game/Simulation/BattleTurnExecution.cs
+src/Dw3.Game/Simulation/BattleTurnLease.cs

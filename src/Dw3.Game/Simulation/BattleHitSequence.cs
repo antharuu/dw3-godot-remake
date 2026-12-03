@@ -112,18 +112,22 @@ internal sealed class BattleHitSequence
     /// <returns>Damage actually removed from HP.</returns>
     private int ResolveHit(BattleSide side, TechData tech, BattleFighter target, bool isCounter, int index, BattleHitResult result)
     {
-        int damage = result.Landed ? Math.Min(result.Damage, target.Hp) : 0;
+        int damage = result.Landed && !result.KnockOut ? Math.Min(result.Damage, target.Hp) : 0;
         if (!isCounter && result.Landed)
         {
             _resolvedDamage += result.Damage; // accumulate formula value before clamping for drain
         }
 
-        if (damage > 0)
+        if (result.KnockOut)
+        {
+            target.Hp = 0;
+        }
+        else if (damage > 0)
         {
             target.TakeDamage(damage);
         }
 
-        _events.Add(new BattleHitEvent(side, index, result.Landed, damage, tech.Effect, isCounter) { TargetDefeated = result.Landed && target.Hp == 0, FormulaDamage = result.Landed ? result.Damage : 0 });
+        _events.Add(new BattleHitEvent(side, index, result.Landed, damage, tech.Effect, isCounter) { TargetDefeated = result.Landed && target.Hp == 0, FormulaDamage = result.Landed ? result.Damage : 0, KnockOutApplied = result.KnockOut, StatusStrength = result.StatusStrength });
         return damage;
     }
 }

@@ -68,7 +68,7 @@ public sealed class BattleActionResultTests
         Assert.Equal(("missed", BattleSide.Player, 10), (miss.Key, miss.TargetSide, miss.TargetId));
         Assert.Empty(miss.Numbers);
 
-        Assert.Empty(BattleActionResultPages.Build(Context(BattleSide.Player, Hit(0, landed: true, damage: 100, formula: 100, effect: BattleTechniqueEffect.KnockOut))));
+        Assert.Empty(BattleActionResultPages.Build(Context(BattleSide.Player, Hit(0, landed: true, damage: 0, formula: 100, effect: BattleTechniqueEffect.KnockOut) with { KnockOutApplied = true, TargetDefeated = true })));
         Assert.Empty(BattleActionResultPages.Build(Context(BattleSide.Player)));
     }
 

@@ -124,6 +124,9 @@ public sealed class BattleHitResolverTests
         target.Stats.Resist[0] = 100;
         var rng = new RecordingRng(127, 127, 42);
         var tech = new TechData { Accuracy = 1, Icon = BattleConst.TechMagic, Element = BattleConst.ElementFirst, ElementPower = 1, Power = 10 };
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        Assert.True(state.PlayerAttack(new TechData { Accuracy = 0 }, new RecordingRng(127, 127)));
+        Assert.Equal(BattleSide.Enemy, state.NextActor);
 
         bool acted = state.EnemyTechnique(tech, rng);
 

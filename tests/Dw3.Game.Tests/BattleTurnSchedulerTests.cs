@@ -6,6 +6,22 @@ namespace Dw3.Game.Tests;
 public sealed class BattleTurnSchedulerTests
 {
     [Fact]
+    public void CompletingUncapturedEnemyTurnDoesNotConsumePlayerTurn()
+    {
+        var scheduler = new BattleTurnScheduler();
+        scheduler.EnqueueTurn(BattleSide.Player, 10);
+        scheduler.EnqueueTurn(BattleSide.Enemy, 20);
+        Type executionType = typeof(BattleTurnScheduler).Assembly.GetType("Dw3Production.Simulation.BattleTurnExecution", throwOnError: true)!;
+        object execution = Activator.CreateInstance(executionType, scheduler)!;
+        executionType.GetMethod("Begin")!.Invoke(execution, [BattleSide.Enemy, 0]);
+
+        executionType.GetMethod("Complete")!.Invoke(execution, [BattleSide.Enemy]);
+
+        Assert.Equal(BattleScheduledEventKind.PlayerTurn, scheduler.NextKind);
+        Assert.Equal(0, scheduler.Elapsed);
+    }
+
+    [Fact]
     public void InitializeOpeningUsesTheInjectedRollForEqualSpeeds()
     {
         var scheduler = new BattleTurnScheduler();
@@ -135,6 +151,37 @@ public sealed class BattleTurnSchedulerTests
     }
 
     [Fact]
+    public void CapturedTurn_RejectsReplacementInSamePhysicalSlot()
+    {
+        var scheduler = new BattleTurnScheduler();
+        scheduler.EnqueueTurn(BattleSide.Player, 0);
+        BattleTurnLease lease = Assert.IsType<BattleTurnLease>(scheduler.CaptureNextTurn(BattleSide.Player, 0));
+        scheduler.EnqueueTurn(BattleSide.Player, 0);
+
+        Assert.Throws<InvalidOperationException>(() => scheduler.ConsumeCapturedTurn(lease));
+        Assert.Equal(1, scheduler.Count);
+        Assert.Equal(BattleScheduledEventKind.PlayerTurn, scheduler.NextKind);
+    }
+
+    [Fact]
+    public void CapturedTurn_LeavesFirstFreeSlotForPriorityThenRearmsElsewhere()
+    {
+        var scheduler = new BattleTurnScheduler();
+        scheduler.EnqueueTurn(BattleSide.Player, 0);
+        scheduler.EnqueueTurn(BattleSide.Enemy, 50);
+        BattleTurnLease lease = Assert.IsType<BattleTurnLease>(scheduler.CaptureNextTurn(BattleSide.Player, 0));
+        scheduler.ConsumeCapturedTurn(lease);
+        scheduler.EnqueuePriority(BattleScheduledEventKind.Interrupt, BattleSide.Enemy, 1, 0);
+        scheduler.EnqueueTurn(BattleSide.Player, 100);
+        var slots = (BattleScheduledEvent?[])typeof(BattleTurnScheduler).GetField("_events", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(scheduler)!;
+
+        Assert.Equal(BattleScheduledEventKind.Interrupt, slots[lease.Index]!.Value.Kind);
+        Assert.NotEqual(lease.Index, Array.FindIndex(slots, item => item?.Kind == BattleScheduledEventKind.PlayerTurn));
+        Assert.Equal(BattleScheduledEventKind.Interrupt, scheduler.PopNext().Kind);
+        Assert.Equal(51, scheduler.RemainingTurnDelay(BattleSide.Enemy));
+    }
+
+    [Fact]
     public void NinetyNineSlotsYieldTheReversePriorityTraceThenTheEuTurnTie()
     {
         var scheduler = new BattleTurnScheduler();
@@ -150,7 +197,10 @@ public sealed class BattleTurnSchedulerTests
         }
 
         Assert.Equal(99, scheduler.Count);
-        Assert.Throws<InvalidOperationException>(() => scheduler.EnqueuePriority(BattleScheduledEventKind.Interrupt, BattleSide.Player, requestedDelay: 1));
+        int firstDueBeforeRefusal = scheduler.NextDueDelay;
+        scheduler.EnqueuePriority(BattleScheduledEventKind.Interrupt, BattleSide.Player, requestedDelay: 1);
+        Assert.Equal(99, scheduler.Count);
+        Assert.Equal(firstDueBeforeRefusal + 2, scheduler.NextDueDelay);
 
         var actual = new List<BattleSide>();
         while (scheduler.Count > 0)

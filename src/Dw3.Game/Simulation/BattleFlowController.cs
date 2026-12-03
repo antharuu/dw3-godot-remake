@@ -103,6 +103,7 @@ public sealed class BattleFlowController
     {
         PendingSequenceContext = null;
         State = state;
+        State.DeferKnockoutDispatch = true;
         State.Techs = Techs;
         State.ActiveFormChangedCallback = RefreshActivePartnerCatalog;
         RefreshActivePartnerCatalog();
@@ -151,7 +152,7 @@ public sealed class BattleFlowController
             return false;
         }
 
-        if (!IsCommandEnabled(command))
+        if (!PrepareTurn(BattleSide.Player, rng) || !IsCommandEnabled(command))
         {
             return false;
         }
@@ -168,8 +169,8 @@ public sealed class BattleFlowController
         {
             BattleCommand.Attack => ChooseAttack(actor, rng),
             BattleCommand.Technique => ChooseTechnique(actor, arg, rng),
-            BattleCommand.Digivolve => ChooseDigivolve(actor, arg),
-            BattleCommand.Switch => ChooseSwitch(arg),
+            BattleCommand.Digivolve => ChooseDigivolve(actor, arg, rng),
+            BattleCommand.Switch => ChooseSwitch(arg, rng),
             BattleCommand.Item => ChooseItem(actor, arg, rng),
             BattleCommand.Flee => ChooseFlee(actor, rng),
             _ => true,
@@ -200,7 +201,7 @@ public sealed class BattleFlowController
     /// <param name="rng">The battle's random source, drawn by the action conditions and the hit.</param>
     public void EnemyAct(IBattleRng rng)
     {
-        if (Phase != BattleFlowPhase.EnemyTurn)
+        if (Phase != BattleFlowPhase.EnemyTurn || !PrepareTurn(BattleSide.Enemy, rng))
         {
             return;
         }
@@ -303,8 +304,20 @@ public sealed class BattleFlowController
         AdvancePhase();
     }
 
+    /// <summary>Freezes a pair action using the same presentation boundary as an ordinary technique.</summary>
+    /// <param name="technique">Selected pair technique.</param>
+    /// <param name="attackerId">Outgoing fighter before resolution.</param>
+    /// <param name="targetId">Original enemy before resolution.</param>
+    internal void CapturePairSequence(TechData technique, int attackerId, int targetId) =>
+        TryCapturePlayerSequenceContext(technique, attackerId, targetId);
+
     /// <summary>Advances the shared phase machine after a pair action has spent the player's turn.</summary>
     internal void AdvanceAfterPairTechnique() => AdvancePhase();
+
+    /// <summary>Prepares the player action boundary for a pair command.</summary>
+    /// <param name="rng">Shared battle stream for due events.</param>
+    /// <returns>Whether the player's turn remains selected.</returns>
+    internal bool PreparePairTurn(IBattleRng rng) => PrepareTurn(BattleSide.Player, rng);
 
     /// <summary>Gets whether a root command is enabled for the active fighter, matching the displayed line.</summary>
     /// <param name="command">Root command being submitted by an input or API caller.</param>
@@ -382,6 +395,7 @@ public sealed class BattleFlowController
             return;
         }
 
+        _ = State.ProcessPendingKnockout();
         if (State.Outcome != BattleOutcome.None)
         {
             SetOutcomeMessage();
@@ -390,6 +404,20 @@ public sealed class BattleFlowController
         }
 
         TransitionToNextTurn();
+    }
+
+    /// <summary>Dispatches pending events and realigns the phase before accepting an action.</summary>
+    /// <param name="side">Side requested by the caller.</param>
+    /// <param name="rng">Shared battle random stream.</param>
+    /// <returns>Whether the requested side still owns the next turn.</returns>
+    private bool PrepareTurn(BattleSide side, IBattleRng rng) =>
+        BattleTurnBoundary.Prepare(State, side, rng, FinishDueOutcome, TransitionToNextTurn);
+
+    /// <summary>Moves to the terminal phase after a due event ends the battle.</summary>
+    private void FinishDueOutcome()
+    {
+        SetOutcomeMessage();
+        Phase = BattleFlowPhase.Ended;
     }
 
     /// <summary>Sets the outcome message text when the battle ended with a win or loss.</summary>
@@ -467,10 +495,11 @@ public sealed class BattleFlowController
     /// <summary>A digivolution into the Digimon form id; the message names the form before and after.</summary>
     /// <param name="actor">The active partner before the command, named in the message.</param>
     /// <param name="form">The Digimon form id to change into.</param>
+    /// <param name="rng">Current battle stream.</param>
     /// <returns>Whether the command spent the turn.</returns>
-    private bool ChooseDigivolve(BattleFighter? actor, int form)
+    private bool ChooseDigivolve(BattleFighter? actor, int form, IBattleRng rng)
     {
-        if ((EnforceDigivolutionCatalog && !PlayerDigivolutions.Contains(form)) || !State.PlayerDigivolve(form))
+        if ((EnforceDigivolutionCatalog && !PlayerDigivolutions.Contains(form)) || !State.PlayerDigivolve(form, rng))
         {
             return RejectCommand();
         }
@@ -482,10 +511,11 @@ public sealed class BattleFlowController
 
     /// <summary>A manual switch to the party slot; the message names the incoming partner.</summary>
     /// <param name="slot">The party slot (0..2) to bring in.</param>
+    /// <param name="rng">Current battle stream.</param>
     /// <returns>Whether the command spent the turn.</returns>
-    private bool ChooseSwitch(int slot)
+    private bool ChooseSwitch(int slot, IBattleRng rng)
     {
-        if (!State.PlayerSwitch(slot))
+        if (!State.PlayerSwitch(slot, rng))
         {
             return RejectCommand();
         }

@@ -114,6 +114,83 @@ public sealed class BattleSessionFlowTests
         Assert.Equal(0, session.Inventory[42]);
     }
 
+    /// <summary>Tests exact equipment slots and the queued recovery for active and reserve partners.</summary>
+    [Fact]
+    public void ProductionRecoveryEquipment_ArmsOnlyLastTwoSlotsForEachPartner()
+    {
+        var first = new PlayerSessionPartner(new PartnerSeed { Id = 1, Hp = 50, MaxHp = 100, Mp = 10, MaxMp = 10, Stats = Stats() }, [1], [], [], [0, 0, 0, 0, 0x140]);
+        var second = new PlayerSessionPartner(new PartnerSeed { Id = 2, Hp = 0, MaxHp = 100, Mp = 10, MaxMp = 10, Stats = Stats() }, [2], [], [], [0, 0, 0, 0, 0x140, 0x140]);
+        var third = new PlayerSessionPartner(new PartnerSeed { Id = 3, Hp = 100, MaxHp = 100, Mp = 10, MaxMp = 10, Stats = Stats() }, [3], [], [], [0, 0, 0, 0x140]);
+        var session = new PlayerSession([first, second, third], new Dictionary<int, int>());
+
+        BattleFlowController flow = Build(session);
+        var recovery = BlastQueueInspector.Events(flow).Where(e => e.Kind == BattleScheduledEventKind.AutoRecovery).ToArray();
+        Assert.Equal([0, 1], recovery.Select(e => e.FighterSlot));
+        Assert.All(recovery, e =>
+        {
+            Assert.Equal(1000, e.Delay);
+            Assert.Equal(0, e.Value);
+        });
+        Assert.True(flow.State.Players[0]!.HasRecoveryEquipment);
+        Assert.True(flow.State.Players[1]!.HasRecoveryEquipment);
+        Assert.False(flow.State.Players[2]!.HasRecoveryEquipment);
+    }
+
+    /// <summary>A reserve already KO is not the fighter whose knockout is announced.</summary>
+    [Fact]
+    public void KnockoutAnnouncement_LeavesAlreadyKnockedOutReserveRecoveryQueued()
+    {
+        var reserve = new PlayerSessionPartner(new PartnerSeed { Id = 2, Hp = 0, MaxHp = 100, Mp = 10, MaxMp = 10, Stats = Stats() }, [2], [], [], [0, 0, 0, 0, 0, 0x140]);
+        var session = new PlayerSession([Partner(1, 50, 10), reserve, Partner(3, 100, 10)], new Dictionary<int, int>());
+        BattleFlowController flow = Build(session);
+        BattleTurnScheduler scheduler = BlastQueueInspector.Scheduler(flow);
+        scheduler.EnqueueControlExpiry(BattleScheduledEventKind.SleepEnd, BattleSide.Enemy, 0, 5000);
+        scheduler.EnqueueControlExpiry(BattleScheduledEventKind.SleepEnd, BattleSide.Enemy, 1, 5000);
+        BattleFighter enemy = flow.State.ActiveEnemyFighter!;
+        enemy.Flags = FighterFlags.Asleep;
+        enemy.Sleep = 10;
+        Assert.Contains(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.AutoRecovery && e.Side == BattleSide.Player && e.FighterSlot == 1);
+
+        flow.State.CheckOutcome();
+        Assert.Contains(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.AutoRecovery && e.Side == BattleSide.Player && e.FighterSlot == 1);
+        Assert.True(flow.State.PlayerAttack(new Dw3Production.Simulation.TechData { Accuracy = 128, Power = 1000 }, new FixedRng()));
+        Assert.True(enemy.IsKnockedOut);
+        Assert.Equal(FighterFlags.Asleep, enemy.Flags);
+        Assert.Equal(BattleScheduledEventKind.KnockOut, scheduler.NextKind);
+        Assert.Contains(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.AutoRecovery && e.Side == BattleSide.Player && e.FighterSlot == 1);
+        var consume = typeof(BattleState).GetMethod("ProcessPendingKnockout", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(consume);
+        Assert.True(Assert.IsType<bool>(consume.Invoke(flow.State, null)));
+        Assert.Equal(0, enemy.Flags);
+        Assert.Equal(0, enemy.Sleep);
+        Assert.DoesNotContain(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.SleepEnd && e.Side == BattleSide.Enemy && e.FighterSlot == 0);
+        Assert.Contains(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.SleepEnd && e.Side == BattleSide.Enemy && e.FighterSlot == 1);
+        Assert.Contains(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.AutoRecovery && e.Side == BattleSide.Player && e.FighterSlot == 1);
+    }
+
+    /// <summary>Revival refreshes an existing equipment event even with no free queue slot.</summary>
+    [Fact]
+    public void ProductionRevive_RefreshesExistingReserveRecoveryWhenQueueFull()
+    {
+        var reserve = new PlayerSessionPartner(new PartnerSeed { Id = 2, Hp = 0, MaxHp = 100, Mp = 10, MaxMp = 10, Stats = Stats() }, [2], [], [], [0, 0, 0, 0, 0, 0x140]);
+        var session = new PlayerSession([Partner(1, 50, 10), reserve, Partner(3, 100, 10)], new Dictionary<int, int>());
+        BattleFlowController flow = Build(session);
+        BattleTurnScheduler scheduler = BlastQueueInspector.Scheduler(flow);
+        Assert.False(flow.State.Players[2]!.HasRecoveryEquipment);
+        BattleScheduledEvent before = Assert.Single(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.AutoRecovery);
+        while (scheduler.Count < 99)
+        {
+            scheduler.EnqueueControlExpiry(BattleScheduledEventKind.SleepEnd, BattleSide.Enemy, scheduler.Count + 10, 5000);
+        }
+
+        Assert.Equal(BattleItemTechniqueUseResult.Applied, BattleItemTechniqueConsumer.Apply(flow.State, new(BattleSide.Player, 0x64, 21, 0)));
+        BattleScheduledEvent after = Assert.Single(BlastQueueInspector.Events(flow), e => e.Kind == BattleScheduledEventKind.AutoRecovery);
+        Assert.Equal(before.Delay, after.Delay);
+        Assert.Equal(0xBD, after.Value);
+        Assert.Equal(99, scheduler.Count);
+        Assert.Equal(100, flow.State.Players[1]!.Hp);
+    }
+
     /// <summary>Builds a new flow through the host coordinator's engine-free production seam.</summary>
     /// <param name="session">Session reused by both battles.</param>
     /// <param name="digivolutions">Optional extracted evolution requirements.</param>

@@ -13,6 +13,83 @@ public sealed class BattlePairTechniqueTests
     private const int PairTechniqueId = 432;
     private const int PairCost = 80;
 
+    [Fact]
+    public void PairTechnique_DoubleMagicMissingEntriesRefusesBeforeResourcesTurnOrRoll()
+    {
+        BattleState state = CreateState();
+        Assert.Equal(EnemyDecision.None, state.RunEnemyTurn(new FixedRng()));
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        BattleFighter target = state.ActiveEnemyFighter!;
+        int targetHp = target.Hp;
+        var rng = new CountingRng();
+        var tech = new TechData { Icon = BattleConst.TechMagic, Accuracy = 128, Mp = PairCost, Effect = BattleTechniqueEffect.DoubleMagic };
+
+        Assert.False(state.PlayerPairTechnique(1, new PairTechniqueDefinition(PairTechniqueId, IncomingNameId), IncomingNameId, tech, rng));
+        Assert.Equal(9999, state.Players[0]!.Mp);
+        Assert.Equal(9999, state.Players[1]!.Mp);
+        Assert.Equal(targetHp, target.Hp);
+        Assert.Equal(0, state.ActivePlayer);
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        Assert.Equal(0, rng.Draws);
+    }
+
+    [Fact]
+    public void PairTechnique_ConfusedActiveCannotSpendResourcesOrTurn()
+    {
+        BattleState state = CreateState();
+        Assert.Equal(EnemyDecision.None, state.RunEnemyTurn(new FixedRng()));
+        state.Players[0]!.Flags |= FighterFlags.Confused;
+        int targetHp = state.ActiveEnemyFighter!.Hp;
+        var rng = new CountingRng();
+        TechData technique = state.Techs[PairTechniqueId];
+
+        Assert.False(state.PlayerPairTechnique(1, new PairTechniqueDefinition(PairTechniqueId, IncomingNameId), IncomingNameId, technique, rng));
+        Assert.Equal(9999, state.Players[0]!.Mp);
+        Assert.Equal(9999, state.Players[1]!.Mp);
+        Assert.Equal(targetHp, state.ActiveEnemyFighter.Hp);
+        Assert.Equal(0, state.ActivePlayer);
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        Assert.Equal(0, rng.Draws);
+    }
+
+    [Fact]
+    public void PairTechnique_EffectSixMarksKnockoutInsteadOfApplyingDamage()
+    {
+        BattleState state = CreateState();
+        Assert.Equal(EnemyDecision.None, state.RunEnemyTurn(new FixedRng()));
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        var tech = new TechData { Icon = BattleConst.TechPhysical, Accuracy = 128, Power = 1, Effect = BattleTechniqueEffect.KnockOut, EffectChance = 127 };
+        var rng = new CountingRng();
+        Assert.True(state.PlayerPairTechnique(1, new PairTechniqueDefinition(PairTechniqueId, IncomingNameId), IncomingNameId, tech, rng));
+        BattleHitEvent hit = Assert.Single(state.LastHitEvents);
+        Assert.Equal(0, hit.Damage);
+        Assert.True(hit.KnockOutApplied);
+        Assert.True(hit.TargetDefeated);
+        Assert.Equal(0, state.Enemies[0]!.Hp);
+        Assert.Equal(2, rng.Draws);
+    }
+
+    [Fact]
+    public void PairTechnique_EnemyTurnIsRefusedWithoutMpDamageOrRoll()
+    {
+        BattleState state = CreateState();
+        var scheduler = (BattleTurnScheduler)typeof(BattleState).GetField("_turnScheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(state)!;
+        scheduler.EnqueueTurn(BattleSide.Enemy, 10);
+        scheduler.EnqueueTurn(BattleSide.Player, 20);
+        var rng = new CountingRng();
+        int enemyHp = state.ActiveEnemyFighter!.Hp;
+        TechData technique = state.Techs[PairTechniqueId];
+
+        Assert.False(state.PlayerPairTechnique(1, new PairTechniqueDefinition(PairTechniqueId, IncomingNameId), IncomingNameId, technique, rng));
+        Assert.Equal(9999, state.Players[0]!.Mp);
+        Assert.Equal(9999, state.Players[1]!.Mp);
+        Assert.Equal(enemyHp, state.ActiveEnemyFighter.Hp);
+        Assert.Equal(0, state.ActivePlayer);
+        Assert.Equal(0, rng.Draws);
+        Assert.Equal(0, scheduler.Elapsed);
+        Assert.Equal(BattleScheduledEventKind.EnemyTurn, scheduler.NextKind);
+    }
+
     /// <summary>Oracle B9-076: a valid pair technique debits 80 MP from both fighters, resolves damage and brings in the selected partner.</summary>
     [Fact]
     public void PairTechnique_ValidPair_DebitsBothFightersResolvesDamageAndSwitches()
@@ -120,6 +197,11 @@ public sealed class BattlePairTechniqueTests
 
     private static bool UsePair(BattleState state)
     {
+        Assert.Equal(BattleSide.Enemy, state.NextActor);
+        int before = state.ActiveEnemyFighter!.Turns;
+        Assert.Equal(EnemyDecision.None, state.RunEnemyTurn(new FixedRng()));
+        Assert.Equal(before + 1, state.ActiveEnemyFighter.Turns);
+        Assert.Equal(BattleSide.Player, state.NextActor);
         TechData technique = Assert.IsType<TechData>(state.Techs[PairTechniqueId]);
         return state.PlayerPairTechnique(1, new PairTechniqueDefinition(PairTechniqueId, IncomingNameId), IncomingNameId, technique, new FixedRng());
     }
@@ -147,6 +229,17 @@ public sealed class BattlePairTechniqueTests
         stats.Stats[BattleStat.Defense] = defense;
         stats.Stats[BattleStat.Speed] = 100;
         return stats;
+    }
+
+    private sealed class CountingRng : IBattleRng
+    {
+        public int Draws { get; private set; }
+
+        public int NextValue()
+        {
+            Draws++;
+            return 0;
+        }
     }
 
     private sealed class FixedRng : IBattleRng

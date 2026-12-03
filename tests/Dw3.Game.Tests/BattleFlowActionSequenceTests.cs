@@ -112,14 +112,73 @@ public sealed class BattleFlowActionSequenceTests
     }
 
     [Fact]
+    public void ChangedSelectedSideRealignsStalePlayerPhaseWithoutAction()
+    {
+        var flow = BuildFlowOnPlayerTurn();
+        var scheduler = (BattleTurnScheduler)typeof(BattleState).GetField("_turnScheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(flow.State)!;
+        scheduler.EnqueueTurn(BattleSide.Player, 20);
+        scheduler.EnqueueTurn(BattleSide.Enemy, 10);
+        int enemyHp = flow.State.ActiveEnemyFighter!.Hp;
+
+        Assert.False(flow.Choose(BattleCommand.Attack, 0, new FixedRng()));
+
+        Assert.Equal(BattleFlowPhase.EnemyTurn, flow.Phase);
+        Assert.Equal(enemyHp, flow.State.ActiveEnemyFighter.Hp);
+        Assert.Equal(0, scheduler.Elapsed);
+        Assert.Equal(BattleScheduledEventKind.EnemyTurn, scheduler.NextKind);
+    }
+
+    [Fact]
+    public void DueLethalPoisonEndsBattleBeforeAcceptingPlayerCommand()
+    {
+        var flow = BuildFlowOnPlayerTurn();
+        var scheduler = (BattleTurnScheduler)typeof(BattleState).GetField("_turnScheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(flow.State)!;
+        scheduler.EnqueueTurn(BattleSide.Player, 2000);
+        scheduler.EnqueueTurn(BattleSide.Enemy, 3000);
+        BattleFighter player = Assert.IsType<BattleFighter>(flow.State.ActivePlayerFighter);
+        player.Hp = 1;
+        player.Flags = FighterFlags.Poisoned;
+        scheduler.EnqueuePoison(BattleSide.Player, 0, 40);
+
+        Assert.False(flow.Choose(BattleCommand.Attack, 0, new FixedRng()));
+
+        Assert.Equal(0, player.Hp);
+        Assert.Equal(BattleOutcome.Lost, flow.Outcome);
+        Assert.Equal(BattleFlowPhase.Ended, flow.Phase);
+    }
+
+    [Fact]
     public void FinalKnockout_StillPlaysSequenceBeforeOutcome()
     {
         var flow = BuildFlowOnPlayerTurn();
         Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter).Hp = 1;
         flow.PlayerBasicTech = new TechData { Script = 5, Accuracy = 100, Power = 100 };
         flow.Choose(BattleCommand.Attack, 0, new FixedRng());
-        Assert.Equal(BattleOutcome.Won, flow.Outcome);
+        Assert.Equal(BattleOutcome.None, flow.Outcome);
         Assert.Equal(BattleFlowPhase.ActionSequence, flow.Phase);
+        flow.CompleteActionSequence();
+        Assert.Equal(BattleOutcome.Won, flow.Outcome);
+    }
+
+    [Fact]
+    public void LethalAttack_AnnouncesKnockoutAfterSequenceNotAtImpact()
+    {
+        var flow = BuildFlowOnPlayerTurn();
+        BattleFighter enemy = Assert.IsType<BattleFighter>(flow.State.ActiveEnemyFighter);
+        enemy.Hp = 1;
+        enemy.Flags = FighterFlags.NoSwitch;
+        flow.PlayerBasicTech = new TechData { Script = 5, Accuracy = 100, Power = 100 };
+
+        Assert.True(flow.Choose(BattleCommand.Attack, 0, new FixedRng()));
+        Assert.Equal(BattleFlowPhase.ActionSequence, flow.Phase);
+        Assert.Equal(0, enemy.Hp);
+        Assert.Equal(FighterFlags.NoSwitch, enemy.Flags);
+        Assert.NotNull(flow.PendingSequenceContext);
+
+        flow.CompleteActionSequence();
+        Assert.Equal(0, enemy.Flags);
+        Assert.Equal(BattleFlowPhase.Ended, flow.Phase);
+        Assert.Equal(BattleOutcome.Won, flow.Outcome);
     }
 
     [Fact]

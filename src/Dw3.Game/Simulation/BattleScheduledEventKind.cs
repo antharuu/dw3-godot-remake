@@ -59,4 +59,7 @@ public enum BattleScheduledEventKind
 
     /// <summary>Expiry of a temporary blast digivolution: the partner reverts to its pre-blast form.</summary>
     BlastReturn,
+
+    /// <summary>A queued fighter knockout.</summary>
+    KnockOut,
 }

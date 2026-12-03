@@ -24,6 +24,15 @@ public sealed class BattleMenuDriver
         }
 
         _host.RefreshActivePartnerCatalogs();
+        if (_host.Menu.Menu == BattleMenuKind.Root)
+        {
+            IReadOnlyList<BattleMenuLine> lines = flow.RootMenuLines();
+            if (!_host.Menu.Lines.SequenceEqual(lines))
+            {
+                _host.Menu.OpenRoot(lines, _host.Menu.Cursor);
+            }
+        }
+
         if (flow.State.ActivePlayerFighter?.IsKnockedOut == true && _host.Menu.Menu == BattleMenuKind.Root)
         {
             _host.OpenForcedSwitchMenu();

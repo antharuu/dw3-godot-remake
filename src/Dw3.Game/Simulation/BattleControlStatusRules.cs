@@ -42,8 +42,8 @@ public static class BattleControlStatusRules
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Expected a control-status expiry."),
         };
         int baseDelay = kind == BattleScheduledEventKind.SleepEnd ? 1000 : 3000;
-        int delay = (rng.NextValue() % 500) + baseDelay + ((attacker.Stats.Stats[BattleStat.Spirit] + strength) * 8)
-            - ((target.Stats.Resist[statusResistance] + target.Stats.Resist[elementalResistance]) * 8);
+        int delay = (rng.NextValue() % 500) + baseDelay + ((target.Stats.Stats[BattleStat.Spirit] + strength) * 8)
+            - ((attacker.Stats.Resist[statusResistance] + attacker.Stats.Resist[elementalResistance]) * 8);
         return Math.Max(delay, kind == BattleScheduledEventKind.SleepEnd ? 500 : 1000);
     }
 

@@ -38,6 +38,64 @@ public sealed class BattleStatusCoordinator(BattleState state, BattleTurnSchedul
         return true;
     }
 
+    /// <summary>Applies a technique's marked status after a damaging hit, when supported.</summary>
+    /// <param name="side">Attacking side.</param>
+    /// <param name="tech">Technique used.</param>
+    /// <param name="damage">Applied hit damage.</param>
+    /// <param name="events">Frozen hit events.</param>
+    /// <param name="rng">Battle stream.</param>
+    /// <returns>Whether this effect uses the marked-status path.</returns>
+    public bool ApplyMarkedFromSequence(BattleSide side, TechData tech, int damage, IReadOnlyList<BattleHitEvent> events, IBattleRng rng)
+    {
+        if (BattleTechniqueStatusDecision.BlockFor(tech.Effect) < 0)
+        {
+            return false;
+        }
+
+        if (damage > 0 && events.Count > 0 && !events[0].TargetDefeated)
+        {
+            ApplyMarkedTechniqueStatus(side, tech.Effect, events[0].StatusStrength, rng);
+        }
+
+        return true;
+    }
+
+    /// <summary>Applies a previously marked technique status without rolling its chance again.</summary>
+    /// <param name="side">Attacking side.</param>
+    /// <param name="effect">Marked status effect.</param>
+    /// <param name="strength">Previously resolved strength.</param>
+    /// <param name="rng">Battle stream used for an applicable expiry.</param>
+    public void ApplyMarkedTechniqueStatus(BattleSide side, int effect, int strength, IBattleRng rng)
+    {
+        BattleSide targetSide = BattlePoisonRules.Opposite(side);
+        BattleFighter? attacker = state.FighterFor(side);
+        BattleFighter? target = state.FighterFor(targetSide);
+        if (strength == 0 || attacker is null || target is not { IsKnockedOut: false })
+        {
+            return;
+        }
+
+        if (effect == BattleTechniqueEffect.Poison)
+        {
+            target.Flags |= FighterFlags.Poisoned;
+            scheduler.EnqueuePoison(targetSide, state.ActiveSlot(targetSide), strength);
+            return;
+        }
+
+        BattleControlStatusDefinition definition = effect switch
+        {
+            BattleTechniqueEffect.Paralysis => new(FighterFlags.Paralyzed, BattleScheduledEventKind.ParalysisEnd, Resist.Paralysis, 4),
+            BattleTechniqueEffect.Confusion => new(FighterFlags.Confused, BattleScheduledEventKind.ConfusionEnd, Resist.Confusion, 3),
+            BattleTechniqueEffect.Sleep => new(FighterFlags.Asleep, BattleScheduledEventKind.SleepEnd, Resist.Sleep, 2),
+            _ => throw new ArgumentOutOfRangeException(nameof(effect)),
+        };
+        target.Flags |= definition.Flag;
+        StoreStrength(target, definition.ExpiryKind, strength);
+        state.LastControlStrength = strength;
+        int delay = BattleControlStatusRules.ExpiryDelay(definition.ExpiryKind, attacker, target, strength, rng);
+        scheduler.EnqueueControlExpiry(definition.ExpiryKind, targetSide, state.ActiveSlot(targetSide), delay);
+    }
+
     /// <summary>Cures poison from one fighter and removes its scheduled periodic damage.</summary>
     /// <param name="side">Side containing the cured fighter.</param>
     /// <param name="fighterSlot">Slot of the cured fighter.</param>
@@ -109,6 +167,26 @@ public sealed class BattleStatusCoordinator(BattleState state, BattleTurnSchedul
         target.Confusion = appliedStrength;
         state.LastControlStrength = appliedStrength;
         scheduler.EnqueueControlExpiry(BattleScheduledEventKind.ConfusionEnd, targetSide, state.ActiveSlot(targetSide), 3000);
+        return true;
+    }
+
+    /// <summary>Applies or refreshes source item confusion with its random expiry.</summary>
+    /// <param name="targetSide">Side receiving the status.</param>
+    /// <param name="strength">Item's decoded confusion strength.</param>
+    /// <param name="rng">Shared battle stream for the expiry.</param>
+    /// <returns>Whether the living target received or refreshed the status.</returns>
+    public bool ApplyItemConfusion(BattleSide targetSide, int strength, IBattleRng rng)
+    {
+        BattleFighter? target = state.FighterFor(targetSide);
+        if (target is not { IsKnockedOut: false })
+        {
+            return false;
+        }
+
+        int delay = BattleActionDelay.Calculate(BattleActionDelayKind.RandomStatusExpiry, 0, 0, 0, rng);
+        scheduler.EnqueueControlExpiry(BattleScheduledEventKind.ConfusionEnd, targetSide, state.ActiveSlot(targetSide), delay);
+        target.Flags |= FighterFlags.Confused;
+        target.Confusion = strength;
         return true;
     }
 
@@ -189,7 +267,10 @@ public sealed class BattleStatusCoordinator(BattleState state, BattleTurnSchedul
         bool any = false;
         while (scheduler.Count > 0 && IsStatusEvent(scheduler.NextKind))
         {
-            ProcessEvent(scheduler.PopNext());
+            BattleScheduledEvent scheduled = scheduler.NextKind == BattleScheduledEventKind.PoisonDamage
+                ? scheduler.AdvancePoison()
+                : scheduler.PopNext();
+            ProcessEvent(scheduled);
             any = true;
         }
 
@@ -257,6 +338,7 @@ public sealed class BattleStatusCoordinator(BattleState state, BattleTurnSchedul
         BattleFighter? fighter = state.FighterAt(scheduled.Side, scheduled.FighterSlot);
         if (fighter is null || (fighter.Flags & FighterFlags.Poisoned) == 0 || fighter.IsKnockedOut)
         {
+            scheduler.RemovePoison(scheduled.Side, scheduled.FighterSlot);
             return;
         }
 
@@ -264,17 +346,10 @@ public sealed class BattleStatusCoordinator(BattleState state, BattleTurnSchedul
         {
             fighter.RefreshStats();
             fighter.TakeDamage(BattlePoisonRules.Damage(scheduled.Value, fighter));
+            state.QueueKnockout(scheduled.Side, fighter);
             state.CheckOutcome();
             state.ResolveEnemyReserve();
         }
-
-        if (fighter.IsKnockedOut)
-        {
-            fighter.Flags &= ~FighterFlags.Poisoned;
-            return;
-        }
-
-        scheduler.EnqueuePoison(scheduled.Side, scheduled.FighterSlot, scheduled.Value);
     }
 
     /// <summary>Clears the control status matching a due expiry event.</summary>

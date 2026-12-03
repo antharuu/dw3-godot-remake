@@ -33,6 +33,8 @@ public partial class NativeRootMenuProof : Node
             NativeMenuPhaseProof.NonMenuConsumers();
             NativePairSwitchProof.VoluntarySwitch();
             NativePairSwitchProof.PairAction();
+            NativePairSwitchProof.PairImmediateTurns();
+            NativePairSwitchProof.RootStatusRefresh();
             NativePairSwitchProof.PairRefusals();
             NativePairSwitchProof.ForcedReplacement();
             GD.Print("NATIVE_ROOT_MENU_PROOF PASS first=confirm-cancel ingress=GameHost._Input tick=GameHost.TickBattleMenu coordinator=production");

@@ -12,7 +12,24 @@ public static class BattleItemEffects
     /// <param name="state">Battle state whose player party receives the item effect.</param>
     /// <param name="rng">Shared battle random source for temporary effect expiry timing.</param>
     /// <returns>Whether the supported item made a valid state change.</returns>
-    public static bool TryApply(BattleItem item, BattleState state, IBattleRng rng)
+    public static bool TryApply(BattleItem item, BattleState state, IBattleRng rng) => TryApplyCore(item, state, rng, null);
+
+    /// <summary>Applies an item using the action's deferred turn-capture boundary.</summary>
+    /// <param name="item">Candidate item.</param>
+    /// <param name="state">Battle state receiving the effect.</param>
+    /// <param name="rng">Battle random stream.</param>
+    /// <param name="beginTurn">Captures the selected turn before an eligible effect.</param>
+    /// <returns>Whether the item changed state.</returns>
+    internal static bool TryApplyAction(BattleItem item, BattleState state, IBattleRng rng, Func<bool> beginTurn) =>
+        TryApplyCore(item, state, rng, beginTurn);
+
+    /// <summary>Dispatches an item through its shared effect implementation.</summary>
+    /// <param name="item">Candidate item.</param>
+    /// <param name="state">Battle state receiving the effect.</param>
+    /// <param name="rng">Battle random stream.</param>
+    /// <param name="beginTurn">Optional action turn-capture boundary.</param>
+    /// <returns>Whether the item changed state.</returns>
+    private static bool TryApplyCore(BattleItem item, BattleState state, IBattleRng rng, Func<bool>? beginTurn)
     {
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(state);
@@ -20,11 +37,11 @@ public static class BattleItemEffects
         switch (item.Effect)
         {
             case "heal":
-                return TryApplyItemTechnique(state, item, HealRequest(item));
+                return TryApplyItemTechnique(state, item, HealRequest(item), rng, beginTurn);
             case "cureStatus":
-                return TryApplyItemTechnique(state, item, CureRequest(item));
+                return TryApplyItemTechnique(state, item, CureRequest(item), rng, beginTurn);
             case "revive":
-                return TryApplyItemTechnique(state, item, new(0x64, BattleTechniqueEffect.ItemRevive, 0));
+                return TryApplyItemTechnique(state, item, new(0x64, BattleTechniqueEffect.ItemRevive, 0), rng, beginTurn);
             case "restoreHalfHpMp":
                 return TryRestoreHalf(state, item);
             case "boostSpeed":
@@ -40,9 +57,10 @@ public static class BattleItemEffects
             case "boostElement":
                 return TryBoostElement(state, item, rng);
             case "boostRandomElement":
-                return TryBoostRandomElement(state, item, rng);
-            case "drain":
+                return TryBoostRandomElement(state, item, rng, beginTurn);
             case "confuse":
+                return BattleOffensiveItemEffects.TryConfusionAction(state, item, rng, beginTurn);
+            case "drain":
             case "weakenDefense":
             case "lowerStat":
             case "lowerSpeed":
@@ -72,10 +90,11 @@ public static class BattleItemEffects
     /// <param name="state">Battle state receiving the temporary field change.</param>
     /// <param name="item">Random-element item whose target must be the field.</param>
     /// <param name="rng">Shared battle random source for selection and expiry timing.</param>
+    /// <param name="beginTurn">Optional turn capture after validation and before the roll.</param>
     /// <returns>Whether the qualified field boost was scheduled.</returns>
-    private static bool TryBoostRandomElement(BattleState state, BattleItem item, IBattleRng rng)
+    private static bool TryBoostRandomElement(BattleState state, BattleItem item, IBattleRng rng, Func<bool>? beginTurn)
     {
-        if (item.Target != "field" || item.Id != 0x54)
+        if (item.Target != "field" || item.Id != 0x54 || (beginTurn is not null && !beginTurn()))
         {
             return false;
         }
@@ -106,16 +125,23 @@ public static class BattleItemEffects
     /// <param name="state">Battle state receiving the request.</param>
     /// <param name="item">Item providing target restrictions.</param>
     /// <param name="request">Mapped source item-tech action.</param>
+    /// <param name="rng">Current battle random stream.</param>
+    /// <param name="beginTurn">Optional turn capture after eligibility validation.</param>
     /// <returns>Whether the source item-tech consumer applied its effect.</returns>
-    private static bool TryApplyItemTechnique(BattleState state, BattleItem item, ItemTechniqueRequest request)
+    private static bool TryApplyItemTechnique(BattleState state, BattleItem item, ItemTechniqueRequest request, IBattleRng rng, Func<bool>? beginTurn)
     {
         if (request == ItemTechniqueRequest.Unsupported || item.Target is not ("partner" or "party"))
         {
             return false;
         }
 
-        return BattleItemTechniqueConsumer.Apply(state, new(BattleSide.Player, request.TechniqueId, request.Effect, request.HealAmount))
-            == BattleItemTechniqueUseResult.Applied;
+        BattleItemTechniqueRequest mapped = new(BattleSide.Player, request.TechniqueId, request.Effect, request.HealAmount);
+        if (BattleItemTechniqueConsumer.Validate(state, mapped) != BattleItemTechniqueUseResult.Applied || (beginTurn is not null && !beginTurn()))
+        {
+            return false;
+        }
+
+        return BattleItemTechniqueConsumer.Apply(state, mapped, rng) == BattleItemTechniqueUseResult.Applied;
     }
 
     /// <summary>Recovers half of the active partner's maximum HP and MP, capped at each maximum.</summary>

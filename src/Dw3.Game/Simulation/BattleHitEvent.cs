@@ -9,6 +9,12 @@ namespace Dw3Production.Simulation;
 /// <param name="IsCounter">Whether the hit came from the one allowed counter-reaction.</param>
 public sealed record BattleHitEvent(BattleSide AttackerSide, int HitIndex, bool Landed, int Damage, int Effect, bool IsCounter)
 {
+    /// <summary>Gets the precomputed status strength, or zero when no status was selected.</summary>
+    public int StatusStrength { get; init; }
+
+    /// <summary>Gets a value indicating whether the immediate knockout effect replaced ordinary damage.</summary>
+    public bool KnockOutApplied { get; init; }
+
     /// <summary>Gets a value indicating whether this hit depleted the original target's HP.</summary>
     public bool TargetDefeated { get; init; }
 

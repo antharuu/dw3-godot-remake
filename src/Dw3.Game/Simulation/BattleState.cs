@@ -27,16 +27,19 @@ public sealed class BattleState
 {
     private readonly EnemyTurnResolver _enemyTurn;
     private readonly BattleTurnScheduler _turnScheduler = new();
+    private readonly BattleTurnExecution _turnExecution;
     private readonly BattleStatusCoordinator _statusCoordinator;
     private readonly BattleModifierCoordinator _modifierCoordinator;
     private readonly BattleAutoRecoveryCoordinator _autoRecoveryCoordinator;
     private readonly BattleHitSequence _hitSequence = new();
     private readonly BattleUsedForms _usedForms = new();
+    private IBattleRng _battleRng = new BattleDefaultOpeningRng();
 
     /// <summary>Initializes a new instance of the <see cref="BattleState"/> class with empty sides and no outcome.</summary>
     public BattleState()
     {
         _enemyTurn = new EnemyTurnResolver(this);
+        _turnExecution = new BattleTurnExecution(_turnScheduler);
         _statusCoordinator = new BattleStatusCoordinator(this, _turnScheduler);
         _modifierCoordinator = new BattleModifierCoordinator(this, _turnScheduler);
         _autoRecoveryCoordinator = new BattleAutoRecoveryCoordinator(this, _turnScheduler);
@@ -109,7 +112,7 @@ public sealed class BattleState
     /// <summary>Gets the item successfully taken by the most recent player steal, consumed once by the caller when it commits the transfer.</summary>
     public int? PendingStolenItem { get; private set; }
 
-    /// <summary>Gets the source-defined deferred recovery requested by item-tech 0xBD, or null when none is pending.</summary>
+    /// <summary>Gets one queued item recovery, preferring the latest target when it remains queued; equipment-only ticks are excluded.</summary>
     public BattleAutoRecovery? PendingAutoRecovery { get; internal set; }
 
     /// <summary>Gets the player side's remaining event delay.</summary>
@@ -127,6 +130,12 @@ public sealed class BattleState
     /// <summary>Gets the side whose next queued turn wins the EU slot-sensitive selection.</summary>
     public BattleSide NextActor => _turnScheduler.Count == 0 ? BattleSide.Player : _turnScheduler.PeekNextTurnSide();
 
+    /// <summary>Gets or sets a value indicating whether presentation owns the knockout dispatch boundary.</summary>
+    internal bool DeferKnockoutDispatch { get; set; }
+
+    /// <summary>Gets the opening stream retained for legacy operations without an explicit stream; later action streams do not replace it.</summary>
+    internal IBattleRng BattleRng => _battleRng;
+
     /// <summary>Gets or sets the most recently scheduled control-status strength used by shared event-delay families.</summary>
     internal int LastControlStrength { get; set; }
 
@@ -143,7 +152,7 @@ public sealed class BattleState
     /// </summary>
     /// <param name="setup">The battle set up by the encounter.</param>
     /// <param name="digimon">Digimon id slot 0 fights as, which may differ from its seed after a digivolution on the field.</param>
-    /// <param name="openingRng">Injected shared opening stream. Only legacy and synthetic callers may omit it for a fixed compatibility roll.</param>
+    /// <param name="openingRng">Injected opening stream retained for legacy operations without a stream. Explicit action streams do not replace it; production supplies the same shared instance throughout.</param>
     /// <returns>A state on the first living fighter of each side. Its outcome is already set when a side starts with no living fighter.</returns>
     public static BattleState InitFighters(BattleSetup setup, int digimon, IBattleRng? openingRng = null)
     {
@@ -168,8 +177,10 @@ public sealed class BattleState
 
         state.ActivePlayer = BattleRoster.FirstLivingIndex(state.Players);
         state.ActiveEnemy = BattleRoster.FirstLivingIndex(state.Enemies);
-        state.SeedTurnClock(setup.AmbushChance, openingRng ?? new BattleDefaultOpeningRng());
+        state._battleRng = openingRng ?? state._battleRng;
+        state.SeedTurnClock(setup.AmbushChance, state._battleRng);
         state.CheckOutcome();
+        state._autoRecoveryCoordinator.ArmOpeningEquipment();
         return state;
     }
 
@@ -181,7 +192,7 @@ public sealed class BattleState
     {
         var attacker = ActivePlayerFighter;
         var target = ActiveEnemyFighter;
-        if (attacker is not { IsKnockedOut: false } || target == null || (attacker.Flags & FighterFlags.Asleep) != 0)
+        if (attacker is not { IsKnockedOut: false } || target == null || (attacker.Flags & FighterFlags.Asleep) != 0 || !_turnExecution.Begin(BattleSide.Player, ActivePlayer))
         {
             return false;
         }
@@ -198,9 +209,9 @@ public sealed class BattleState
     {
         var attacker = ActivePlayerFighter;
         var target = ActiveEnemyFighter;
-        if (attacker is not { IsKnockedOut: false } || target == null || !BattleTechniqueEffectResolver.CanExecute(BattleSide.Player, tech) || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(tech, Techs) || attacker.TechniqueMpCost(tech) > attacker.Mp || (attacker.Flags & (FighterFlags.Asleep | FighterFlags.Confused)) != 0)
+        if (attacker is not { IsKnockedOut: false } || target == null || !BattleTechniqueEffectResolver.CanExecute(BattleSide.Player, tech) || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(tech, Techs) || attacker.TechniqueMpCost(tech) > attacker.Mp || (attacker.Flags & (FighterFlags.Asleep | FighterFlags.Confused)) != 0 || !_turnExecution.Begin(BattleSide.Player, ActivePlayer))
         {
-            return false; // an unaffordable technique does not spend the turn
+            return false; // an unaffordable or premature technique does not spend the turn
         }
 
         attacker.RefreshStats();
@@ -210,7 +221,7 @@ public sealed class BattleState
         {
             BattleNoHitTechnique.Resolve(this, BattleSide.Player, tech, rng);
             MarkFought();
-            AdvancePlayerTurn();
+            AdvancePlayerTurn(rng);
             CheckOutcome();
             return true;
         }
@@ -227,10 +238,17 @@ public sealed class BattleState
     /// </summary>
     /// <param name="form">Digimon id of the target form.</param>
     /// <returns><see langword="true"/> when the form changed and the turn was spent.</returns>
-    public bool PlayerDigivolve(int form)
+    public bool PlayerDigivolve(int form) => PlayerDigivolve(form, _battleRng);
+
+    /// <summary>Digivolves with the current action stream.</summary>
+    /// <param name="form">Target form.</param>
+    /// <param name="rng">Current battle stream.</param>
+    /// <returns>Whether the action spent the turn.</returns>
+    public bool PlayerDigivolve(int form, IBattleRng rng)
     {
+        ArgumentNullException.ThrowIfNull(rng);
         var attacker = ActivePlayerFighter;
-        if (attacker is not { IsKnockedOut: false } || (attacker.Flags & (FighterFlags.NoDigivolve | FighterFlags.Asleep | FighterFlags.Confused)) != 0 || form == attacker.Id)
+        if (attacker is not { IsKnockedOut: false } || (attacker.Flags & (FighterFlags.NoDigivolve | FighterFlags.Asleep | FighterFlags.Confused)) != 0 || form == attacker.Id || !_turnExecution.Begin(BattleSide.Player, ActivePlayer))
         {
             return false;
         }
@@ -239,7 +257,7 @@ public sealed class BattleState
         attacker.Id = form;
         attacker.RefreshStats();
         MarkFought();
-        AdvancePlayerTurn();
+        AdvancePlayerTurn(rng);
         CheckOutcome();
         return true;
     }
@@ -252,16 +270,23 @@ public sealed class BattleState
     /// </summary>
     /// <param name="slot">Party slot to bring in, 0..2.</param>
     /// <returns><see langword="false"/> for an out-of-range, active, empty or knocked-out slot, otherwise <see langword="true"/>.</returns>
-    public bool PlayerSwitch(int slot)
+    public bool PlayerSwitch(int slot) => PlayerSwitch(slot, _battleRng);
+
+    /// <summary>Switches with the current action random stream.</summary>
+    /// <param name="slot">Party slot to bring in.</param>
+    /// <param name="rng">Current action stream.</param>
+    /// <returns>Whether the switch spent the turn.</returns>
+    public bool PlayerSwitch(int slot, IBattleRng rng)
     {
-        if (BattleSwitchRules.ActiveBlocksVoluntarySwitch(ActivePlayerFighter) || slot < 0 || slot >= Players.Length || slot == ActivePlayer || Players[slot] is not { Id: not 0, IsKnockedOut: false })
+        ArgumentNullException.ThrowIfNull(rng);
+        if (BattleSwitchRules.ActiveBlocksVoluntarySwitch(ActivePlayerFighter) || slot < 0 || slot >= Players.Length || slot == ActivePlayer || Players[slot] is not { Id: not 0, IsKnockedOut: false } || !_turnExecution.Begin(BattleSide.Player, ActivePlayer))
         {
             return false;
         }
 
         BattleBlastResolver.Cancel(this, ActivePlayer, _turnScheduler);
         ActivePlayer = slot;
-        AdvancePlayerTurn();
+        AdvancePlayerTurn(rng);
         return true;
     }
 
@@ -382,6 +407,14 @@ public sealed class BattleState
     public bool ApplyDirectItemConfusion(BattleSide targetSide, int strength) =>
         _statusCoordinator.ApplyDirectConfusion(BattleSide.Player, targetSide, strength);
 
+    /// <summary>Applies or refreshes item confusion with the current battle random stream.</summary>
+    /// <param name="targetSide">Active side receiving the status.</param>
+    /// <param name="strength">Decoded item strength.</param>
+    /// <param name="rng">Current battle stream for the status expiry.</param>
+    /// <returns>Whether a living target received the status.</returns>
+    public bool ApplyDirectItemConfusion(BattleSide targetSide, int strength, IBattleRng rng) =>
+        _statusCoordinator.ApplyItemConfusion(targetSide, strength, rng);
+
     /// <summary>Attempts to put the opposing active fighter to sleep with a source-strength counter.</summary>
     /// <param name="attackerSide">Side applying sleep.</param>
     /// <param name="chance">Base application chance.</param>
@@ -415,7 +448,7 @@ public sealed class BattleState
             return false;
         }
 
-        AdvancePlayerTurn();
+        AdvancePlayerTurn(rng);
         return true;
     }
 
@@ -429,7 +462,7 @@ public sealed class BattleState
             return false;
         }
 
-        AdvanceEnemyTurn();
+        AdvanceEnemyTurn(rng);
         return true;
     }
 
@@ -448,24 +481,13 @@ public sealed class BattleState
     /// </summary>
     /// <param name="item">The item used.</param>
     /// <returns><see langword="false"/> when the active partner cannot act or the item has no supported beneficial effect, otherwise <see langword="true"/> with the turn spent.</returns>
-    public bool PlayerItem(BattleItem item) => PlayerItem(item, new BattleDefaultOpeningRng());
+    public bool PlayerItem(BattleItem item) => PlayerItemCore(item, new BattleDefaultOpeningRng(), _battleRng);
 
     /// <summary>The active partner uses a battle item with the battle random stream used by any temporary item expiry.</summary>
     /// <param name="item">The item used.</param>
     /// <param name="rng">Shared battle random source.</param>
     /// <returns><see langword="false"/> when the active partner cannot act or the item has no supported beneficial effect, otherwise <see langword="true"/> with the turn spent.</returns>
-    public bool PlayerItem(BattleItem item, IBattleRng rng)
-    {
-        var attacker = ActivePlayerFighter;
-        if (attacker is not { IsKnockedOut: false } || (attacker.Flags & FighterFlags.Confused) != 0 || !BattleItemEffects.TryApply(item, this, rng))
-        {
-            return false;
-        }
-
-        MarkFought();
-        AdvancePlayerTurn();
-        return true;
-    }
+    public bool PlayerItem(BattleItem item, IBattleRng rng) => PlayerItemCore(item, rng, rng);
 
     /// <summary>The active partner tries to run away. A success ends the battle as fled, a failure spends the turn.</summary>
     /// <param name="rng">The battle's random source, one value drawn per attempt.</param>
@@ -474,7 +496,7 @@ public sealed class BattleState
     {
         var attacker = ActivePlayerFighter;
         var defender = ActiveEnemyFighter;
-        if (attacker is not { IsKnockedOut: false } || defender == null || (attacker.Flags & (FighterFlags.Asleep | FighterFlags.Confused | FighterFlags.NoSwitch)) != 0)
+        if (attacker is not { IsKnockedOut: false } || defender == null || (attacker.Flags & (FighterFlags.Asleep | FighterFlags.Confused | FighterFlags.NoSwitch)) != 0 || !_turnExecution.Begin(BattleSide.Player, ActivePlayer))
         {
             return false;
         }
@@ -543,12 +565,60 @@ public sealed class BattleState
     /// <returns>A resolver that consumes <paramref name="rng"/> for its critical rolls.</returns>
     internal BattleHitResolver Hits(IBattleRng rng) => new(Boost, AllowCritical, rng);
 
+    /// <summary>Consumes the selected player turn before a qualified action.</summary>
+    /// <returns>Whether the player's turn was selected.</returns>
+    internal bool BeginPlayerTurn() => _turnExecution.Begin(BattleSide.Player, ActivePlayer);
+
+    /// <summary>Consumes the selected player turn before a successful damaging item applies its hit.</summary>
+    internal void BeginPlayerItemTurn() => _turnExecution.Begin(BattleSide.Player, ActivePlayer);
+
+    /// <summary>Checks whether the next queued event is an ordinary turn for one side.</summary>
+    /// <param name="side">Side expected to act.</param>
+    /// <returns>Whether that turn is selected.</returns>
+    internal bool HasSelectedTurn(BattleSide side) => _turnScheduler.IsNextTurn(side);
+
+    /// <summary>Dispatches due non-turn events before accepting an action.</summary>
+    /// <param name="rng">Battle stream used by due effects.</param>
+    internal void DispatchDueEvents(IBattleRng rng) => ProcessDueEvents(rng);
+
+    /// <summary>Consumes the selected enemy turn before enemy decision or action.</summary>
+    /// <returns>Whether the selected event is the enemy's turn.</returns>
+    internal bool BeginEnemyTurn() => _turnExecution.Begin(BattleSide.Enemy, ActiveEnemy);
+
     /// <summary>Re-arms the enemy cadence after it spent its turn.</summary>
-    internal void AdvanceEnemyTurn() => ScheduleTurn(BattleSide.Enemy, BattleActionDelayKind.NormalTurn, null);
+    /// <param name="rng">Stream used by the completed action.</param>
+    internal void AdvanceEnemyTurn(IBattleRng rng) => ScheduleTurn(BattleSide.Enemy, BattleActionDelayKind.NormalTurn, rng);
 
     /// <summary>Re-arms the enemy after an unsuccessful run-away attempt.</summary>
     /// <param name="rng">The battle random source used for the attempt.</param>
     internal void AdvanceEnemyRunAway(IBattleRng rng) => ScheduleTurn(BattleSide.Enemy, BattleActionDelayKind.RunAway, rng);
+
+    /// <summary>Gets the event queue for isolated technique effects.</summary>
+    /// <returns>The shared queue.</returns>
+    internal BattleTurnScheduler GetTechniqueScheduler() => _turnScheduler;
+
+    /// <summary>Removes one matching player status event for the source revival helper.</summary>
+    /// <param name="kind">Status event kind.</param>
+    /// <param name="slot">Stable player slot.</param>
+    internal void RemoveFirstPlayerStatus(BattleScheduledEventKind kind, int slot) => _turnScheduler.RemoveFirstStatus(kind, BattleSide.Player, slot);
+
+    /// <summary>Rechecks a revived partner's equipment without drawing randomness.</summary>
+    /// <param name="slot">Stable player party slot.</param>
+    internal void RearmEquipmentRecovery(int slot) => _autoRecoveryCoordinator.RearmEquipment(slot);
+
+    /// <summary>Consumes one pending knockout after the current action.</summary>
+    /// <returns>Whether a knockout was consumed.</returns>
+    internal bool ProcessPendingKnockout() => _autoRecoveryCoordinator.ProcessPendingKnockout();
+
+    /// <summary>Queues one fallen fighter for subsequent announcement.</summary>
+    /// <param name="side">Fallen fighter's side.</param>
+    /// <param name="fighter">Fallen fighter.</param>
+    internal void QueueKnockout(BattleSide side, BattleFighter fighter) => _autoRecoveryCoordinator.QueueKnockout(side, fighter);
+
+    /// <summary>Applies ordinary knockout cleanup for the exact fighter whose damage resolved.</summary>
+    /// <param name="side">Fighter's side.</param>
+    /// <param name="fighter">Fighter that may have just fallen.</param>
+    internal void AnnounceKnockout(BattleSide side, BattleFighter fighter) => _autoRecoveryCoordinator.AnnounceKnockout(side, fighter);
 
     /// <summary>
     /// Ends the battle once a side has no living fighter: won when every enemy slot is down
@@ -557,12 +627,12 @@ public sealed class BattleState
     /// </summary>
     internal void CheckOutcome()
     {
-        BattleBlastResolver.CancelInactive(this, _turnScheduler, false);
-        if (Outcome != BattleOutcome.None)
+        if (!_autoRecoveryCoordinator.CanCheckOutcome(Outcome))
         {
             return;
         }
 
+        BattleBlastResolver.CancelInactive(this, _turnScheduler, false);
         if (!BattleRoster.AnyLiving(Enemies))
         {
             Outcome = BattleOutcome.Won;
@@ -616,8 +686,9 @@ public sealed class BattleState
 
     /// <summary>Arms source item recovery in the normal scheduler without touching inventory stock.</summary>
     /// <param name="recovery">The stable fighter and source technique whose recovery is being armed or refreshed.</param>
-    internal void QueueAutoRecovery(BattleAutoRecovery recovery) =>
-        _autoRecoveryCoordinator.Arm(recovery);
+    /// <param name="rng">Random stream for the expiry roll.</param>
+    internal void QueueAutoRecovery(BattleAutoRecovery recovery, IBattleRng rng) =>
+        _autoRecoveryCoordinator.Arm(recovery, rng);
 
     /// <summary>Applies one supported technique effect after its damage has landed.</summary>
     /// <param name="attackerSide">Side that landed the technique.</param>
@@ -668,6 +739,15 @@ public sealed class BattleState
         NotifyActiveFormChanged();
     }
 
+    /// <summary>Applies the precomputed status of an ordinary technique.</summary>
+    /// <param name="side">Attacking side.</param>
+    /// <param name="tech">Technique used.</param>
+    /// <param name="damage">Actual damage.</param>
+    /// <param name="rng">Battle stream.</param>
+    /// <returns>Whether the status path handled the effect.</returns>
+    internal bool ApplyMarkedStatus(BattleSide side, TechData tech, int damage, IBattleRng rng) =>
+        _statusCoordinator.ApplyMarkedFromSequence(side, tech, damage, _hitSequence.Events, rng);
+
     /// <summary>Gets the active slot of one side.</summary>
     /// <param name="side">Requested side.</param>
     /// <returns>The active slot, or -1 when no fighter is active.</returns>
@@ -682,13 +762,13 @@ public sealed class BattleState
     /// <param name="resolve">Function resolving one indexed hit's accuracy and raw damage.</param>
     /// <returns>Total HP actually removed by the sequence.</returns>
     internal int ResolveHitSequence(BattleSide side, TechData tech, BattleStats? attackerStats, BattleFighter target, bool isCounter, Func<int, BattleHitResult> resolve) =>
-        _hitSequence.Resolve(side, tech, attackerStats, target, isCounter, resolve, CheckAndReportOutcome);
+        _hitSequence.Resolve(side, tech, attackerStats, target, isCounter, resolve, () => CheckHitOutcome(side, target));
 
     /// <summary>The enemy side brings in its first living slot, scanned from slot 0 as the source knockout event
     /// does, when the active one falls to a hit or periodic damage; a fighter it switched out earlier comes back first.</summary>
     internal void ResolveEnemyReserve()
     {
-        if (ActiveEnemyFighter is { IsKnockedOut: true })
+        if (_autoRecoveryCoordinator.CanResolveEnemyReserve(ActiveEnemyFighter))
         {
             ActiveEnemy = BattleRoster.FirstLivingIndex(Enemies);
         }
@@ -737,10 +817,31 @@ public sealed class BattleState
             ActiveEnemyFighter?.Stats.Level ?? 0,
             rng);
 
-    /// <summary>Checks the battle outcome and returns whether the battle has ended. Used as the combined callback for hit sequences.</summary>
-    /// <returns><see langword="true"/> when the battle outcome is no longer <see cref="BattleOutcome.None"/>.</returns>
-    private bool CheckAndReportOutcome()
+    /// <summary>Applies an item and advances timed events with separately selected streams.</summary>
+    /// <param name="item">Item selected by the player.</param>
+    /// <param name="itemRng">Random source used by the item itself.</param>
+    /// <param name="eventRng">Battle stream used for due events.</param>
+    /// <returns>Whether the item spent the turn.</returns>
+    private bool PlayerItemCore(BattleItem item, IBattleRng itemRng, IBattleRng eventRng)
     {
+        var attacker = ActivePlayerFighter;
+        if (attacker is not { IsKnockedOut: false } || (attacker.Flags & FighterFlags.Confused) != 0 || !_turnScheduler.IsNextTurn(BattleSide.Player) || !BattleItemEffects.TryApplyAction(item, this, itemRng, BeginPlayerTurn))
+        {
+            return false;
+        }
+
+        MarkFought();
+        AdvancePlayerTurn(eventRng);
+        return true;
+    }
+
+    /// <summary>Checks the hit target's knockout before updating the battle outcome.</summary>
+    /// <param name="side">Attacking side.</param>
+    /// <param name="target">Original hit target.</param>
+    /// <returns>Whether the battle ended.</returns>
+    private bool CheckHitOutcome(BattleSide side, BattleFighter target)
+    {
+        QueueKnockout(BattlePoisonRules.Opposite(side), target);
         CheckOutcome();
         return Outcome != BattleOutcome.None;
     }
@@ -753,12 +854,12 @@ public sealed class BattleState
     /// <param name="technique">Whether to use the magic-aware technique resolver.</param>
     private void LandPlayerHits(BattleFighter target, TechData tech, BattleFighter attacker, IBattleRng rng, bool technique)
     {
-        int damage = ResolveHitSequence(BattleSide.Player, tech, attacker.Stats, target, false, hitIndex => ResolvePlayerHit(tech, DoubleMagicTechniqueSelector.DamageTechniqueForHit(tech, Techs, hitIndex), attacker, target, rng, technique));
-        ApplyPlayerEffectAfterHits(tech, target, damage, _hitSequence.ResolvedDamage, rng);
+        int damage = ResolveHitSequence(BattleSide.Player, tech, attacker.Stats, target, false, hitIndex => BattleTechniqueStatusDecision.MarkPlayer(this, tech, target, rng, technique, BattleKnockOutResolver.MarkPlayer(this, tech, target, rng, technique, ResolvePlayerHit(tech, DoubleMagicTechniqueSelector.DamageTechniqueForHit(tech, Techs, hitIndex), attacker, target, rng, technique))));
+        bool sleepingAtReaction = ApplyPlayerEffectAfterHits(tech, target, damage, _hitSequence.ResolvedDamage, rng, technique);
         CheckOutcome();
-        ReactToPlayerHits(target, damage, rng);
+        ReactToPlayerHits(target, damage, rng, BattleTechniqueStatusDecision.SuppressCounter(sleepingAtReaction, technique, tech.Icon));
         MarkFought();
-        AdvancePlayerTurn();
+        AdvancePlayerTurn(rng);
         CheckOutcome();
     }
 
@@ -769,11 +870,11 @@ public sealed class BattleState
     /// <param name="rng">Shared battle random source.</param>
     private void LandPairTechniqueHits(BattleFighter target, TechData tech, BattleFighter attacker, IBattleRng rng)
     {
-        int damage = ResolveHitSequence(BattleSide.Player, tech, attacker.Stats, target, false, hitIndex => ResolvePlayerHit(tech, DoubleMagicTechniqueSelector.DamageTechniqueForHit(tech, Techs, hitIndex), attacker, target, rng, technique: true));
-        ApplyPlayerEffectAfterHits(tech, target, damage, _hitSequence.ResolvedDamage, rng);
+        int damage = ResolveHitSequence(BattleSide.Player, tech, attacker.Stats, target, false, hitIndex => BattleTechniqueStatusDecision.MarkPlayer(this, tech, target, rng, true, BattleKnockOutResolver.MarkPlayer(this, tech, target, rng, true, ResolvePlayerHit(tech, DoubleMagicTechniqueSelector.DamageTechniqueForHit(tech, Techs, hitIndex), attacker, target, rng, technique: true))));
+        bool sleepingAtReaction = ApplyPlayerEffectAfterHits(tech, target, damage, _hitSequence.ResolvedDamage, rng, ordinaryTechnique: true);
         CheckOutcome();
-        ReactToPlayerHits(target, damage, rng);
-        AdvancePlayerTurn();
+        ReactToPlayerHits(target, damage, rng, BattleTechniqueStatusDecision.SuppressCounter(sleepingAtReaction, true, tech.Icon));
+        AdvancePlayerTurn(rng);
         CheckOutcome();
     }
 
@@ -794,26 +895,34 @@ public sealed class BattleState
     /// <param name="damage">Total HP actually removed by the action, used for the wake-on-hit roll only.</param>
     /// <param name="resolvedDamage">Total formula damage before HP clamping, fed to the drain formula.</param>
     /// <param name="rng">Shared battle random source.</param>
-    private void ApplyPlayerEffectAfterHits(TechData tech, BattleFighter target, int damage, int resolvedDamage, IBattleRng rng)
+    /// <param name="ordinaryTechnique">Whether effect 6 was already resolved as an ordinary technique.</param>
+    /// <returns>Whether the target was sleeping when the reaction branch was selected.</returns>
+    private bool ApplyPlayerEffectAfterHits(TechData tech, BattleFighter target, int damage, int resolvedDamage, IBattleRng rng, bool ordinaryTechnique = false)
     {
-        if (damage > 0)
+        bool wasAsleep = (target.Flags & FighterFlags.Asleep) != 0;
+        bool statusHandled = ordinaryTechnique && ApplyMarkedStatus(BattleSide.Player, tech, damage, rng);
+        bool sleepingAtReaction = (target.Flags & FighterFlags.Asleep) != 0;
+        if (BattleTechniqueStatusDecision.ShouldWake(wasAsleep, damage))
         {
             _ = TryWakeOnHit(BattleSide.Enemy, damage, rng);
         }
 
-        if (AnyActionHitLanded && tech.Effect != BattleTechniqueEffect.MultiHit)
+        if (BattleTechniqueStatusDecision.ShouldApplyOther(AnyActionHitLanded, tech, statusHandled, ordinaryTechnique))
         {
             ApplyTechniqueEffect(BattleSide.Player, tech, rng, resolvedDamage, target);
         }
+
+        return sleepingAtReaction;
     }
 
     /// <summary>Runs the one permissible enemy reaction after a living enemy received positive action damage.</summary>
     /// <param name="target">Enemy targeted by the action.</param>
     /// <param name="damage">Total damage actually landed. The counter requires positive damage because it replies to received damage, not merely a landed hit.</param>
     /// <param name="rng">Shared battle random source.</param>
-    private void ReactToPlayerHits(BattleFighter target, int damage, IBattleRng rng)
+    /// <param name="suppressCounter">Whether sleep or technique type precludes a counter.</param>
+    private void ReactToPlayerHits(BattleFighter target, int damage, IBattleRng rng, bool suppressCounter)
     {
-        if (damage > 0 && !target.IsKnockedOut && Outcome == BattleOutcome.None)
+        if (damage > 0 && !target.IsKnockedOut && Outcome == BattleOutcome.None && !suppressCounter)
         {
             _enemyTurn.TryCounter(damage, rng);
         }
@@ -821,8 +930,9 @@ public sealed class BattleState
         ResolveEnemyReserve();
     }
 
-    /// <summary>Re-arms the player cadence after an ordinary completed action.</summary>
-    private void AdvancePlayerTurn() => ScheduleTurn(BattleSide.Player, BattleActionDelayKind.NormalTurn, null);
+    /// <summary>Re-arms the player cadence with the current action stream.</summary>
+    /// <param name="rng">Stream used by the completed action.</param>
+    private void AdvancePlayerTurn(IBattleRng rng) => ScheduleTurn(BattleSide.Player, BattleActionDelayKind.NormalTurn, rng);
 
     /// <summary>Re-arms the player cadence after an action family that consumes the shared random stream.</summary>
     /// <param name="kind">Qualified delay family for the completed player action.</param>
@@ -832,19 +942,21 @@ public sealed class BattleState
     /// <summary>Consumes the due side event once and schedules its replacement from current fighter values.</summary>
     /// <param name="side">Side that completed an action.</param>
     /// <param name="kind">Qualified replacement delay family.</param>
-    /// <param name="rng">Random source when the family needs a draw, otherwise null.</param>
-    private void ScheduleTurn(BattleSide side, BattleActionDelayKind kind, IBattleRng? rng)
+    /// <param name="rng">Battle random stream at this scheduling boundary.</param>
+    private void ScheduleTurn(BattleSide side, BattleActionDelayKind kind, IBattleRng rng)
     {
-        ProcessDueEvents();
-        _ = _turnScheduler.PopNext();
+        ProcessDueEvents(rng);
+        _turnExecution.Complete(side);
         var own = FighterFor(side);
         var other = FighterFor(BattlePoisonRules.Opposite(side));
-        _turnScheduler.EnqueueActionTurn(side, kind, BattleFighterTiming.SpeedOf(own), BattleFighterTiming.SpeedOf(other), BattleFighterTiming.SpiritOf(own), rng ?? new BattleDefaultOpeningRng());
-        ProcessDueEvents();
+        _turnScheduler.EnqueueActionTurn(side, kind, BattleFighterTiming.SpeedOf(own), BattleFighterTiming.SpeedOf(other), BattleFighterTiming.SpiritOf(own), rng);
+        ProcessDueEvents(rng);
+        _autoRecoveryCoordinator.ProcessIfImmediate(DeferKnockoutDispatch);
     }
 
     /// <summary>Consumes every due modifier and status event before the next ordinary action.</summary>
-    private void ProcessDueEvents()
+    /// <param name="rng">Battle stream at the scheduling boundary.</param>
+    private void ProcessDueEvents(IBattleRng rng)
     {
         bool any;
         do
@@ -860,7 +972,7 @@ public sealed class BattleState
                 any = true;
             }
 
-            any = _autoRecoveryCoordinator.ProcessDueEvents() || any;
+            any = _autoRecoveryCoordinator.ProcessDueEvents(rng) || any;
         }
         while (any);
     }

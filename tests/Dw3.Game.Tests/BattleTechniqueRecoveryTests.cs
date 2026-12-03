@@ -111,6 +111,9 @@ public sealed class BattleTechniqueRecoveryTests
         BattleState state = CreateState(wisdom: 0);
         BattleFighter enemy = Assert.IsType<BattleFighter>(state.ActiveEnemyFighter);
         enemy.Hp = 50;
+        Assert.Equal(BattleSide.Player, state.NextActor);
+        Assert.True(state.PlayerSwitch(1, new SequenceRng()));
+        Assert.Equal(BattleSide.Enemy, state.NextActor);
 
         Assert.True(state.EnemyTechnique(Heal(0xB8, power: 8, mp: 16), new SequenceRng()));
 
@@ -128,6 +131,9 @@ public sealed class BattleTechniqueRecoveryTests
         Assert.True(state.PlayerAttack(attack, new SequenceRng()));
         Assert.NotEmpty(state.LastHitEvents);
         Assert.IsType<BattleFighter>(state.ActivePlayerFighter).Hp = 500;
+        Assert.Equal(BattleSide.Enemy, state.NextActor);
+        Assert.Equal(EnemyDecision.None, state.RunEnemyTurn(new SequenceRng()));
+        Assert.Equal(BattleSide.Player, state.NextActor);
 
         Assert.True(state.PlayerTechnique(Heal(0xB8, power: 8, mp: 16), new SequenceRng()));
 

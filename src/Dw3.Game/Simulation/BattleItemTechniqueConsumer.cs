@@ -3,7 +3,7 @@ namespace Dw3Production.Simulation;
 /// <summary>Applies the supported player item-tech families without reading or decrementing inventory stock.</summary>
 public static class BattleItemTechniqueConsumer
 {
-    private const int StatusMask = FighterFlags.Poisoned | FighterFlags.Paralyzed | FighterFlags.Confused | FighterFlags.Asleep;
+    private const int StatusMask = FighterFlags.Poisoned | FighterFlags.Paralyzed | FighterFlags.Confused | FighterFlags.Asleep | FighterFlags.NoSwitch | FighterFlags.NoDigivolve;
 
     /// <summary>Applies one validated item-tech to the requested active party slot or its source-defined side.</summary>
     /// <param name="state">Battle state receiving the effect.</param>
@@ -11,6 +11,38 @@ public static class BattleItemTechniqueConsumer
     /// <param name="activeSlot">Player slot selected by the caller, or the state's active slot when omitted.</param>
     /// <returns>A named result. Refusals never mutate battle state or inventory.</returns>
     public static BattleItemTechniqueUseResult Apply(BattleState state, BattleItemTechniqueRequest request, int? activeSlot = null)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return Apply(state, request, state.BattleRng, activeSlot);
+    }
+
+    /// <summary>Applies an item-tech using the caller's current battle stream.</summary>
+    /// <param name="state">Battle state receiving the effect.</param>
+    /// <param name="request">Owner, technique and resolved effect.</param>
+    /// <param name="rng">Current action random stream.</param>
+    /// <param name="activeSlot">Optional selected player slot.</param>
+    /// <returns>A named result without inventory mutation.</returns>
+    public static BattleItemTechniqueUseResult Apply(BattleState state, BattleItemTechniqueRequest request, IBattleRng rng, int? activeSlot = null)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(rng);
+        BattleItemTechniqueUseResult validation = Validate(state, request, activeSlot);
+        if (validation != BattleItemTechniqueUseResult.Applied)
+        {
+            return validation;
+        }
+
+        int slot = activeSlot ?? state.ActivePlayer;
+        ApplySupported(state, request, slot, rng);
+        return BattleItemTechniqueUseResult.Applied;
+    }
+
+    /// <summary>Checks item-tech eligibility without consuming randomness or mutating battle state.</summary>
+    /// <param name="state">Battle state receiving the effect.</param>
+    /// <param name="request">Item-tech request.</param>
+    /// <param name="activeSlot">Optional selected slot.</param>
+    /// <returns>The named refusal or <see cref="BattleItemTechniqueUseResult.Applied"/> when eligible.</returns>
+    internal static BattleItemTechniqueUseResult Validate(BattleState state, BattleItemTechniqueRequest request, int? activeSlot = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (request.Owner != BattleSide.Player)
@@ -24,7 +56,7 @@ public static class BattleItemTechniqueConsumer
         }
 
         int slot = activeSlot ?? state.ActivePlayer;
-        if (!HasValidActionTarget(state, request.Effect, slot))
+        if ((request.Effect == BattleTechniqueEffect.ItemAutoRecovery && slot != state.ActivePlayer) || !HasValidActionTarget(state, request.Effect, slot))
         {
             return BattleItemTechniqueUseResult.InvalidTarget;
         }
@@ -34,7 +66,6 @@ public static class BattleItemTechniqueConsumer
             return BattleItemTechniqueUseResult.NoBenefit;
         }
 
-        ApplySupported(state, request, slot);
         return BattleItemTechniqueUseResult.Applied;
     }
 
@@ -95,7 +126,8 @@ public static class BattleItemTechniqueConsumer
     /// <param name="state">Battle state receiving the effect.</param>
     /// <param name="request">Validated item-tech request.</param>
     /// <param name="slot">Selected living active player slot.</param>
-    private static void ApplySupported(BattleState state, BattleItemTechniqueRequest request, int slot)
+    /// <param name="rng">Random stream for deferred recovery expiry.</param>
+    private static void ApplySupported(BattleState state, BattleItemTechniqueRequest request, int slot, IBattleRng rng)
     {
         switch (request.Effect)
         {
@@ -103,19 +135,19 @@ public static class BattleItemTechniqueConsumer
                 Heal(HealingTargets(state, request.TechniqueId, slot), request.HealAmount);
                 return;
             case BattleTechniqueEffect.ItemAutoRecovery:
-                state.QueueAutoRecovery(new BattleAutoRecovery(BattleSide.Player, slot, request.TechniqueId));
+                state.QueueAutoRecovery(new BattleAutoRecovery(BattleSide.Player, slot, request.TechniqueId), rng);
                 return;
             case BattleTechniqueEffect.ItemCurePoison:
             case BattleTechniqueEffect.ItemCureParalysis:
             case BattleTechniqueEffect.ItemCureConfusion:
             case BattleTechniqueEffect.ItemCureAll:
-                Cure(CureTargets(state, request.TechniqueId, slot), StatusFlag(request.Effect));
+                Cure(state, CureTargets(state, request.TechniqueId, slot), StatusFlag(request.Effect));
                 return;
             case BattleTechniqueEffect.ItemRevive:
-                Revive(state.Players.OfType<BattleFighter>());
+                Revive(state);
                 return;
             case BattleTechniqueEffect.ItemFullRestore:
-                Restore(state.Players.OfType<BattleFighter>());
+                BattleFullRestore.Apply(state);
                 return;
         }
     }
@@ -171,53 +203,30 @@ public static class BattleItemTechniqueConsumer
         }
     }
 
-    /// <summary>Clears selected status bits and their matching source counters.</summary>
+    /// <summary>Clears selected status bits and their matching queued events.</summary>
+    /// <param name="state">Battle owning player status events.</param>
     /// <param name="fighters">Living targets that receive the cure.</param>
     /// <param name="flag">Status mask selected by the source cure family.</param>
-    private static void Cure(IEnumerable<BattleFighter> fighters, int flag)
+    private static void Cure(BattleState state, IEnumerable<BattleFighter> fighters, int flag)
     {
         foreach (BattleFighter fighter in fighters)
         {
             fighter.Flags &= ~flag;
-            if ((flag & FighterFlags.Paralyzed) != 0)
-            {
-                fighter.Paralysis = 0;
-            }
-
-            if ((flag & FighterFlags.Confused) != 0)
-            {
-                fighter.Confusion = 0;
-            }
-
-            if ((flag & FighterFlags.Asleep) != 0)
-            {
-                fighter.Sleep = 0;
-            }
+            BattleFullRestore.RemoveCureEvents(state, Array.IndexOf(state.Players, fighter), flag);
         }
     }
 
     /// <summary>Brings knocked-out existing partners back at full HP.</summary>
-    /// <param name="fighters">Existing partners eligible for revival.</param>
-    private static void Revive(IEnumerable<BattleFighter> fighters)
+    /// <param name="state">Battle containing partners eligible for revival.</param>
+    private static void Revive(BattleState state)
     {
-        foreach (BattleFighter fighter in fighters.Where(fighter => fighter.IsKnockedOut))
+        for (int slot = 0; slot < state.Players.Length; slot++)
         {
-            fighter.Hp = fighter.MaxHp;
-        }
-    }
-
-    /// <summary>Fully restores one existing partner and clears every source status and lock bit.</summary>
-    /// <param name="fighters">Existing partners eligible for restoration.</param>
-    private static void Restore(IEnumerable<BattleFighter> fighters)
-    {
-        foreach (BattleFighter fighter in fighters)
-        {
-            fighter.Hp = fighter.MaxHp;
-            fighter.Mp = fighter.MaxMp;
-            fighter.Flags = 0;
-            fighter.Paralysis = 0;
-            fighter.Confusion = 0;
-            fighter.Sleep = 0;
+            if (state.Players[slot] is { IsKnockedOut: true } fighter)
+            {
+                fighter.Hp = fighter.MaxHp;
+                state.RearmEquipmentRecovery(slot);
+            }
         }
     }
 

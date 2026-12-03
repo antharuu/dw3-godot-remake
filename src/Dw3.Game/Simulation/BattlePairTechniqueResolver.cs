@@ -21,7 +21,7 @@ public static class BattlePairTechniqueResolver
         BattleFighter? active = state.ActivePlayerFighter;
         BattleFighter? incoming = state.FighterAt(BattleSide.Player, incomingSlot);
         BattleFighter? target = state.ActiveEnemyFighter;
-        if (active is null || incoming is null || target is null || !BattlePairTechniqueRules.CanExecute(active, incoming, target, incomingSlot, incomingNameId, definition, tech))
+        if (active is null || incoming is null || target is null || !BattlePairTechniqueRules.CanExecute(active, incoming, target, incomingSlot, incomingNameId, definition, tech) || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(tech, state.Techs) || !state.BeginPlayerTurn())
         {
             return false;
         }

@@ -116,6 +116,7 @@ public sealed class BattleFighter
             Mp = seed.Mp,
             MaxMp = seed.MaxMp,
             BlastGauge = seed.BlastGauge,
+            HasRecoveryEquipment = seed.HasRecoveryEquipment,
             _partner = seed,
             _baseStats = seed.Stats,
             Stats = seed.Stats,
@@ -188,4 +189,8 @@ public sealed class BattleFighter
     {
         Hp = Math.Max(Hp - damage, 0);
     }
+
+    /// <summary>Gets player spirit before battle-local boosts, with the EU minimum applied.</summary>
+    /// <returns>The resolved player spirit.</returns>
+    internal int GetPlayerSourceSpirit() => Math.Max((_partner?.StatsFor(Id) ?? _baseStats).Stats[BattleStat.Spirit], 1);
 }

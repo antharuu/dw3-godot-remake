@@ -30,7 +30,7 @@ public static class BattleActionResultPages
         var pages = new List<BattleActionResultPage>();
         BattleHitEvent[] main = [.. context.HitEvents.Where(hit => !hit.IsCounter)];
         BattleSide defender = Opposite(context.AttackerSide);
-        if (main.Length > 0 && main[0].Effect != BattleTechniqueEffect.KnockOut)
+        if (main.Length > 0 && !main[0].KnockOutApplied)
         {
             pages.Add(MainPage(main, defender, context.TargetId));
         }

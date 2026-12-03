@@ -36,7 +36,8 @@ public static class BattlePairTechniqueSelection
             return false;
         }
 
-        if (!BattlePairTechniqueRules.CanExecute(active, incoming, flow.State.ActiveEnemyFighter, incomingSlot, incomingNameId, candidateDefinition, candidateTechnique))
+        if (!BattlePairTechniqueRules.CanExecute(active, incoming, flow.State.ActiveEnemyFighter, incomingSlot, incomingNameId, candidateDefinition, candidateTechnique)
+            || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(candidateTechnique, flow.State.Techs))
         {
             return false;
         }

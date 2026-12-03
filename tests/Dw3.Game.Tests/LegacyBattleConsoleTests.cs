@@ -511,6 +511,9 @@ public sealed class LegacyBattleConsoleTests
     private static void DefeatWhenAllPlayersKo()
     {
         var state = SimpleBattle(new BattleFixture(PlayerDefense: 10, PlayerHp: 50, EnemyRawAttack: 100, EnemyStrength: 16));
+        Check(state.NextActor == BattleSide.Player, "player turn precedes the defeat scenario");
+        Check(state.PlayerAttack(new TechData { Accuracy = 0 }, new NoRng()), "player dispatches a preceding attack");
+        Check(state.NextActor == BattleSide.Enemy, "enemy turn follows the player action");
         state.EnemyAttack(Tech(power: 10), new NoRng());    // 10 * 16/16 * 100 / 10 = 100 damage, KO
         Check(state.Outcome == BattleOutcome.Lost, "knocking out every partner loses the battle");
         Check(state.Players[0]!.Hp == 0, "the partner HP clamps to zero");
@@ -519,6 +522,9 @@ public sealed class LegacyBattleConsoleTests
     private static void NoAutoSwitchOnKnockOut()
     {
         var state = TwoPartnerBattle();
+        Check(state.NextActor == BattleSide.Player, "player turn precedes the reserve scenario");
+        Check(state.PlayerAttack(new TechData { Accuracy = 0 }, new NoRng()), "player dispatches a preceding reserve scenario attack");
+        Check(state.NextActor == BattleSide.Enemy, "enemy turn follows the reserve scenario action");
         state.EnemyAttack(Tech(power: 10), new NoRng());    // 100 damage against the 50-HP active partner
         Check(state.Players[0]!.IsKnockedOut, "the active partner is knocked out");
         Check(state.ActivePlayer == 0, "the active slot does not auto-switch to the next partner");

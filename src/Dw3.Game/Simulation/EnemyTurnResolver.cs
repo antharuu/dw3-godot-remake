@@ -10,20 +10,22 @@ namespace Dw3Production.Simulation;
 /// <param name="state">The battle the enemy acts in.</param>
 public sealed class EnemyTurnResolver(BattleState state)
 {
+    private bool _delegatedTurn;
+
     /// <summary>Decides the enemy's action from its battle table and executes it.</summary>
     /// <param name="rng">The battle's random source.</param>
     /// <returns>The decision, <see cref="EnemyDecision.None"/> when the enemy cannot act.</returns>
     public EnemyDecision RunTurn(IBattleRng rng)
     {
         var enemy = state.ActiveEnemyFighter;
-        if (enemy is not { IsKnockedOut: false })
+        if (enemy is not { IsKnockedOut: false } || !BeginAction())
         {
             return EnemyDecision.None;
         }
 
         if ((enemy.Flags & FighterFlags.Asleep) != 0)
         {
-            EndTurn();
+            EndTurn(rng);
             return EnemyDecision.None;
         }
 
@@ -63,9 +65,14 @@ public sealed class EnemyTurnResolver(BattleState state)
             return;
         }
 
+        if (!BeginAction())
+        {
+            return;
+        }
+
         if ((attacker.Flags & FighterFlags.Asleep) != 0)
         {
-            EndTurn();
+            EndTurn(rng);
             return;
         }
 
@@ -73,7 +80,7 @@ public sealed class EnemyTurnResolver(BattleState state)
         WakePlayerAfterHits(damage, rng);
         state.TickBlastGauge(damage, rng);
 
-        EndTurn();
+        EndTurn(rng);
     }
 
     /// <summary>
@@ -87,20 +94,20 @@ public sealed class EnemyTurnResolver(BattleState state)
     {
         var attacker = state.ActiveEnemyFighter;
         var target = state.ActivePlayerFighter;
-        if (attacker is not { IsKnockedOut: false } || target is not { IsKnockedOut: false } || !BattleTechniqueEffectResolver.CanExecute(BattleSide.Enemy, tech) || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(tech, state.Techs))
+        if (attacker is not { IsKnockedOut: false } || target is not { IsKnockedOut: false } || !BattleTechniqueEffectResolver.CanExecute(BattleSide.Enemy, tech) || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(tech, state.Techs) || !BeginAction())
         {
             return false;
         }
 
         if ((attacker.Flags & FighterFlags.Asleep) != 0)
         {
-            EndTurn();
+            EndTurn(rng);
             return false;
         }
 
         if (tech.Mp > attacker.Mp)
         {
-            EndTurn();
+            EndTurn(rng);
             return false;
         }
 
@@ -109,17 +116,27 @@ public sealed class EnemyTurnResolver(BattleState state)
         {
             BattleNoHitTechnique.Resolve(state, BattleSide.Enemy, tech, rng);
             state.ConsumeCharge(BattleSide.Enemy);
-            EndTurn();
+            EndTurn(rng);
             return true;
         }
 
-        int damage = state.ResolveHitSequence(BattleSide.Enemy, tech, attacker.Stats, target, false, hitIndex => state.Hits(rng).Technique(tech, DoubleMagicTechniqueSelector.DamageTechniqueForHit(tech, state.Techs, hitIndex), attacker, target, enemyAttacker: true));
-        WakePlayerAfterHits(damage, rng);
-        ApplyEnemyEffectAfterHits(tech, target, state.LastResolvedDamage, rng);
+        bool wasAsleep = (target.Flags & FighterFlags.Asleep) != 0;
+        int damage = state.ResolveHitSequence(BattleSide.Enemy, tech, attacker.Stats, target, false, hitIndex => ResolveTechniqueHit(tech, attacker, target, rng, hitIndex));
+        bool statusHandled = state.ApplyMarkedStatus(BattleSide.Enemy, tech, damage, rng);
+        if (wasAsleep)
+        {
+            WakePlayerAfterHits(damage, rng);
+        }
+
+        if (!statusHandled)
+        {
+            ApplyEnemyEffectAfterHits(tech, target, state.LastResolvedDamage, rng);
+        }
+
         state.TickBlastGauge(damage, rng);
 
         state.ConsumeCharge(BattleSide.Enemy);
-        EndTurn();
+        EndTurn(rng);
         return true;
     }
 
@@ -129,7 +146,7 @@ public sealed class EnemyTurnResolver(BattleState state)
     /// <returns>The new active slot, or -1.</returns>
     public int Switch(EnemyDecision decision, IBattleRng rng)
     {
-        if (state.ActiveEnemyFighter is not { IsKnockedOut: false })
+        if (state.ActiveEnemyFighter is not { IsKnockedOut: false } || !BeginAction())
         {
             return -1;
         }
@@ -140,7 +157,7 @@ public sealed class EnemyTurnResolver(BattleState state)
             state.ActiveEnemy = slot;
         }
 
-        EndTurn();
+        EndTurn(rng);
         return slot;
     }
 
@@ -151,9 +168,8 @@ public sealed class EnemyTurnResolver(BattleState state)
     {
         var attacker = state.ActiveEnemyFighter;
         var defender = state.ActivePlayerFighter;
-        if (attacker is not { IsKnockedOut: false } || defender == null)
+        if (attacker is not { IsKnockedOut: false } || defender == null || !BeginAction())
         {
-            EndTurn();
             return false;
         }
 
@@ -205,7 +221,7 @@ public sealed class EnemyTurnResolver(BattleState state)
     public void TryCounter(int receivedDamage, IBattleRng rng)
     {
         var enemy = state.ActiveEnemyFighter;
-        if (enemy is not { IsKnockedOut: false })
+        if (enemy is not { IsKnockedOut: false } || (enemy.Flags & FighterFlags.Asleep) != 0)
         {
             return;
         }
@@ -222,6 +238,22 @@ public sealed class EnemyTurnResolver(BattleState state)
     /// <param name="decision">The decision picked from the battle table.</param>
     /// <param name="rng">The battle's random source.</param>
     private void Execute(EnemyDecision decision, IBattleRng rng)
+    {
+        _delegatedTurn = true;
+        try
+        {
+            ExecuteSelected(decision, rng);
+        }
+        finally
+        {
+            _delegatedTurn = false;
+        }
+    }
+
+    /// <summary>Resolves the AI choice while the dispatcher's one-shot turn is available.</summary>
+    /// <param name="decision">Selected enemy action.</param>
+    /// <param name="rng">Battle random stream.</param>
+    private void ExecuteSelected(EnemyDecision decision, IBattleRng rng)
     {
         if (decision.IsSwitch)
         {
@@ -242,9 +274,22 @@ public sealed class EnemyTurnResolver(BattleState state)
                 RunAway(rng);
                 break;
             default:
-                EndTurn();
+                EndTurn(rng);
                 break;
         }
+    }
+
+    /// <summary>Consumes a single internal delegation or captures a fresh turn.</summary>
+    /// <returns>Whether this action owns the turn.</returns>
+    private bool BeginAction()
+    {
+        if (_delegatedTurn)
+        {
+            _delegatedTurn = false;
+            return true;
+        }
+
+        return state.BeginEnemyTurn();
     }
 
     /// <summary>Snapshots the battle values the enemy's table conditions read.</summary>
@@ -277,6 +322,22 @@ public sealed class EnemyTurnResolver(BattleState state)
             : throw new InvalidOperationException($"enemy-ai-technique-not-found action={decision.Kind} technique={decision.TechId}");
     }
 
+    /// <summary>Computes an enemy technique hit and marks an effect-6 outcome before application.</summary>
+    /// <param name="tech">Selected technique.</param>
+    /// <param name="attacker">Enemy fighter.</param>
+    /// <param name="target">Original player target.</param>
+    /// <param name="rng">Shared random stream.</param>
+    /// <param name="index">Hit index.</param>
+    /// <returns>Calculated hit and optional knockout outcome.</returns>
+    private BattleHitResult ResolveTechniqueHit(TechData tech, BattleFighter attacker, BattleFighter target, IBattleRng rng, int index)
+    {
+        var hit = state.Hits(rng).Technique(tech, DoubleMagicTechniqueSelector.DamageTechniqueForHit(tech, state.Techs, index), attacker, target, enemyAttacker: true);
+        hit = BattleTechniqueStatusDecision.Mark(state, BattleSide.Enemy, target, tech, hit, rng);
+        return tech.Effect == BattleTechniqueEffect.KnockOut
+            ? BattleKnockOutResolver.Mark(state, BattleSide.Enemy, target, tech, hit, rng)
+            : hit;
+    }
+
     /// <summary>Wakes the active player once after a sequence that actually dealt damage.</summary>
     /// <param name="damage">Total HP removed by the sequence.</param>
     /// <param name="rng">Shared battle random source.</param>
@@ -295,14 +356,15 @@ public sealed class EnemyTurnResolver(BattleState state)
     /// <param name="rng">Shared battle random source.</param>
     private void ApplyEnemyEffectAfterHits(TechData tech, BattleFighter target, int damage, IBattleRng rng)
     {
-        if (state.AnyActionHitLanded && tech.Effect != BattleTechniqueEffect.MultiHit)
+        if (state.AnyActionHitLanded && tech.Effect is not (BattleTechniqueEffect.MultiHit or BattleTechniqueEffect.KnockOut))
         {
             state.ApplyTechniqueEffect(BattleSide.Enemy, tech, rng, damage, target);
         }
     }
 
     /// <summary>Counts the turn on the active enemy, re-arms the enemy cadence and re-checks the outcome.</summary>
-    private void EndTurn()
+    /// <param name="rng">Stream used by the completed action.</param>
+    private void EndTurn(IBattleRng rng)
     {
         var enemy = state.ActiveEnemyFighter;
         if (enemy != null)
@@ -310,7 +372,7 @@ public sealed class EnemyTurnResolver(BattleState state)
             enemy.Turns++;
         }
 
-        state.AdvanceEnemyTurn();
+        state.AdvanceEnemyTurn(rng);
         state.CheckOutcome();
     }
 }
