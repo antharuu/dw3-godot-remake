@@ -9,9 +9,9 @@ public static class DataPackSchema
 {
     /// <summary>
     /// Gets the newest pack schema that this runtime can read.
-    /// Version 24 requires the last boss music banks (0x24, 0x26) used by fighter 0x1D3's entrance.
+    /// Version 25 adds copied-technique visual tables to the battle data pack.
     /// </summary>
-    public const int Version = 24;
+    public const int Version = 25;
 
     /// <summary>
     /// Creates the schema structures required by every data pack.
@@ -34,6 +34,7 @@ public static class DataPackSchema
         CreateEncounterTables(connection);
         CreateBattleAndModelTables(connection);
         Battle.SpriteEffectSchema.Create(connection);
+        Battle.FinalVisualSchema.Create(connection);
     }
 
     /// <summary>Creates the pack metadata and zone geometry schema tables.</summary>

@@ -13,6 +13,9 @@ public enum BattleFlowPhase
     /// <summary>An action-script timeline is running. No command input is accepted; the host ticks the sequence.</summary>
     ActionSequence,
 
+    /// <summary>A final-encounter message or entrance is awaiting presentation acknowledgement.</summary>
+    FinalTransition,
+
     /// <summary>The battle has an outcome and no more turns are played.</summary>
     Ended,
 }

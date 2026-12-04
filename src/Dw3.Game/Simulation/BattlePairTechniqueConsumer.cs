@@ -33,7 +33,7 @@ public static class BattlePairTechniqueConsumer
             return false;
         }
 
-        flow.CapturePairSequence(technique, attackerId, targetId);
+        flow.CapturePairSequence(technique, attackerId, targetId, rng);
         flow.AdvanceAfterPairTechnique();
         return true;
     }

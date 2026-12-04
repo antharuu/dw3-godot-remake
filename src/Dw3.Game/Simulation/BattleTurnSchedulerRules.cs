@@ -58,7 +58,7 @@ internal static class BattleTurnSchedulerRules
     /// <param name="slot">Stable player slot.</param>
     /// <returns>Whether a refresh or insertion is possible.</returns>
     internal static bool CanScheduleDefenseExpiry(BattleScheduledEvent?[] events, int count, int slot) =>
-        count < events.Length || events.Any(e => e is { Kind: BattleScheduledEventKind.DefenseBoostEnd, Side: BattleSide.Player } item && item.FighterSlot == slot);
+        count < Math.Min(events.Length, 99) || events.Any(e => e is { Kind: BattleScheduledEventKind.DefenseBoostEnd, Side: BattleSide.Player } item && item.FighterSlot == slot);
 
     /// <summary>Removes at most the first matching physical status event.</summary>
     /// <param name="events">Sparse scheduler slots.</param>

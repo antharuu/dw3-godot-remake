@@ -112,6 +112,7 @@ internal static class BattleExtractionStep
         BattleActionArchiveExtractor.Write(context, disc, entries, executable, FighterTableFileId, uniqueSelectors);
         BattleEffectModelExtractor.Write(context, disc, entries, executable);
         WriteBattleJson(context, digimon, techniques, table, items, rewards, growth);
+        BattleFinalVisualExtraction.Write(context, disc, entries, executable);
         foreach (string path in FrenchTextPaths)
         {
             WriteTextTable(context, path, disc.ReadFile(Require(entries, path)));

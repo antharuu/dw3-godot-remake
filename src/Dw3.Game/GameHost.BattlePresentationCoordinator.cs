@@ -1,3 +1,4 @@
+using Dw3Production.Conversion;
 using Dw3Production.Logging;
 using Dw3Production.Presentation;
 using Dw3Production.Simulation;
@@ -13,6 +14,10 @@ public partial class GameHost
     {
         private readonly GameHost _host;
         private BattleEntranceCall? _call;
+        private BattleFinalEntranceRunner? _finalEntrance;
+        private BattleFinalMessageRunner? _finalMessage;
+        private BattleFinalScriptRunner? _finalScript;
+        private bool _finalFailureRestored;
         private int _outgoingSlot = -1;
         private int _renderedPlayerSlot = -1;
         private int _renderedEnemySlot = -1;
@@ -31,12 +36,18 @@ public partial class GameHost
         /// <summary>Gets the running entrance call with its messages, for private offscreen proofs.</summary>
         public BattleEntranceCall? Call => _call;
 
+        /// <summary>Gets the final entrance owner for native diagnostics.</summary>
+        public BattleFinalEntranceRunner? FinalEntranceForProbe => _finalEntrance;
+
         /// <summary>Gets the slots the battle scene shows, for private offscreen proofs.</summary>
         public (int Player, int Enemy) RenderedSlots => (_renderedPlayerSlot, _renderedEnemySlot);
 
         /// <summary>Gets or sets the Cross source a scripted driver uses for the caller's messages; when unset, a
         /// scripted driver closes each message as soon as its arrow shows.</summary>
         public Func<bool?>? ProbeConfirm { get; set; }
+
+        /// <summary>Cancels a final entrance for native diagnostics.</summary>
+        public void CancelFinalForProbe() => Cancel();
 
         /// <summary>Replaces visible models only after the active pair changes.</summary>
         public void RefreshModels() => Refresh(allowEntrance: true);
@@ -58,7 +69,7 @@ public partial class GameHost
         {
             if (_call is null)
             {
-                return false;
+                return TickFinalEntrance();
             }
 
             if (_host._battleRenderer is null || _host._battleFlow is not { } flow)
@@ -80,7 +91,184 @@ public partial class GameHost
         /// <summary>Keeps the outgoing fighter's status and shows the caller's message while an entrance call runs.</summary>
         /// <param name="view">Built battle view.</param>
         /// <returns>The view to present.</returns>
-        public BattleView? Present(BattleView? view) => _call is { } call && view is { } value ? BattleEntranceView.Apply(value, call, _outgoingSlot) : view;
+        public BattleView? Present(BattleView? view)
+        {
+            if (view is not { } value)
+            {
+                return view;
+            }
+
+            if (_finalMessage is { } message)
+            {
+                return message.Present(value);
+            }
+
+            if (_finalEntrance is { } final)
+            {
+                return final.Present(value);
+            }
+
+            return _call is { } call ? BattleEntranceView.Apply(value, call, _outgoingSlot) : view;
+        }
+
+        /// <summary>Plays only an explicit final entrance; unsupported final boundaries remain paused.</summary>
+        /// <returns>Whether a final transition owns this tick.</returns>
+        private bool TickFinalEntrance()
+        {
+            if (_host._battleFlow is not { Phase: BattleFlowPhase.FinalTransition } flow)
+            {
+                _finalEntrance?.Cancel();
+                _finalEntrance = null;
+                _finalMessage?.Cancel();
+                _finalMessage = null;
+                _finalScript?.Cancel();
+                _finalScript = null;
+                return false;
+            }
+
+            if (_host._battleRenderer is not { } renderer)
+            {
+                _finalScript?.Cancel();
+                _finalScript = null;
+                _finalEntrance?.Cancel();
+                _finalEntrance = null;
+                return true;
+            }
+
+            if (flow.FinalPresentation is BattleFinalPresentation.KnockoutMessage or BattleFinalPresentation.OneHpAnnouncement
+                or BattleFinalPresentation.OneHpDamage or BattleFinalPresentation.RestorationAnnouncement
+                or BattleFinalPresentation.CopyAnnouncement)
+            {
+                TickFinalMessage(flow);
+                return true;
+            }
+
+            if (flow.FinalPresentation == BattleFinalPresentation.OneHpScript)
+            {
+                TickFinalScript(flow, renderer);
+                return true;
+            }
+
+            if (_finalEntrance is null && flow.FinalEntrance is { } request)
+            {
+                StartFinalEntrance(flow, renderer, request);
+            }
+
+            _finalEntrance?.Tick();
+            if (_finalEntrance?.Failure is { } failure && !_finalFailureRestored)
+            {
+                _finalFailureRestored = true;
+                _host._log.Warn("battle-final-entrance-unavailable", failure);
+                Rebuild(renderer, flow, flow.State.ActivePlayerFighter?.Id ?? 0, flow.State.ActiveEnemyFighter?.Id ?? 0);
+                renderer.ActorScene.Active = false;
+            }
+
+            if (_finalEntrance is { Completed: true })
+            {
+                _renderedEnemySlot = flow.State.ActiveEnemy;
+                _finalEntrance = null;
+                renderer.ActorScene.Active = false;
+            }
+
+            return true;
+        }
+
+        /// <summary>Plays the selected final technique through the renderer's physical sequence consumer.</summary>
+        /// <param name="flow">Pending final flow.</param>
+        /// <param name="renderer">Native battle renderer.</param>
+        private void TickFinalScript(BattleFlowController flow, BattleRenderer renderer)
+        {
+            _finalScript ??= new BattleFinalScriptRunner(flow, _host._battleRng, new PackActionScriptProvider(_host.BattleLoader), renderer.SequencePlayback);
+            _finalScript.Tick();
+            if (_finalScript.Failure is { } failure)
+            {
+                _host._log.Warn("battle-final-script-unavailable", failure);
+            }
+
+            if (_finalScript.Completed)
+            {
+                _finalScript = null;
+            }
+        }
+
+        /// <summary>Shows the decoded special knockout message until the player closes it.</summary>
+        /// <param name="flow">Pending battle flow.</param>
+        private void TickFinalMessage(BattleFlowController flow)
+        {
+            if (_finalMessage is null)
+            {
+                BattleTextLine line = ResolveFinalMessage(flow);
+                if (ReferenceEquals(line, BattleTextLine.Missing))
+                {
+                    _host._log.Warn("battle-final-message-unavailable", $"phase={flow.FinalPresentation}");
+                    return;
+                }
+
+                _finalMessage = new BattleFinalMessageRunner(flow, _host._battleRng, line, flow.FinalPresentation, new PackActionScriptProvider(_host.BattleLoader));
+            }
+
+            _finalMessage.Tick(Confirm());
+            if (_finalMessage.Completed)
+            {
+                _finalMessage = null;
+            }
+        }
+
+        /// <summary>Resolves the message requested by the current final boundary.</summary>
+        /// <param name="flow">Pending final flow.</param>
+        /// <returns>Decoded message or missing sentinel.</returns>
+        private BattleTextLine ResolveFinalMessage(BattleFlowController flow)
+        {
+            if (flow.Text is not { } text)
+            {
+                return BattleTextLine.Missing;
+            }
+
+            if (flow.FinalPresentation == BattleFinalPresentation.CopyAnnouncement)
+            {
+                return text.FinalCopyAnnouncement(flow.FinalRecordedTechniqueId);
+            }
+
+            if (flow.FinalPresentation == BattleFinalPresentation.KnockoutMessage)
+            {
+                return text.MenuEntry(0x8B);
+            }
+
+            if (flow.FinalPresentation == BattleFinalPresentation.OneHpDamage)
+            {
+                int target = flow.State.ActivePlayerFighter?.Id ?? 0;
+                BattleTextLine targetName = _host.NameLine(target);
+                return ReferenceEquals(targetName, BattleTextLine.Missing)
+                    ? BattleTextLine.Missing : text.Message("damage", targetName.Tokens, BattleTextCatalog.Number(flow.FinalOneHpDamage));
+            }
+
+            int fighter = flow.State.ActiveEnemyFighter?.Id ?? 0;
+            BattleTextLine name = _host.NameLine(fighter);
+            if (flow.FinalPresentation == BattleFinalPresentation.RestorationAnnouncement)
+            {
+                return ReferenceEquals(name, BattleTextLine.Missing)
+                    ? BattleTextLine.Missing : text.Message("basicAttack", name.Tokens);
+            }
+
+            BattleTextLine technique = text.Technique(flow.FinalOneHpTechniqueId);
+            return ReferenceEquals(name, BattleTextLine.Missing) || ReferenceEquals(technique, BattleTextLine.Missing)
+                ? BattleTextLine.Missing : text.Message("technique", name.Tokens, technique.Tokens);
+        }
+
+        /// <summary>Builds a physical entrance for the fighter identified by the pending slot.</summary>
+        /// <param name="flow">Active battle flow.</param>
+        /// <param name="renderer">Battle scene renderer.</param>
+        /// <param name="request">Exact incoming fighter and completion boundary.</param>
+        private void StartFinalEntrance(BattleFlowController flow, BattleRenderer renderer, BattleFinalEntranceRequest request)
+        {
+            int playerId = flow.State.ActivePlayerFighter?.Id ?? 0;
+            int incomingId = request.IncomingFighter.Id;
+            _finalFailureRestored = false;
+            var stage = new BattleRendererEntranceStage(renderer, true, () => Rebuild(renderer, flow, playerId, incomingId), _host.ResolveBattleStagePath, _host._log.Warn, strict: true);
+            _finalEntrance = new BattleFinalEntranceRunner(flow, _host._battleRng, request, stage);
+            renderer.StopShotCamera();
+            renderer.ActorScene.Active = true;
+        }
 
         /// <summary>Replaces visible models after the active pair changed.</summary>
         /// <param name="allowEntrance">Whether the change may play the source entrance.</param>
@@ -89,7 +277,7 @@ public partial class GameHost
             BattleFlowController? flow = _host._battleFlow;
             BattleFlowPhase previous = _observedPhase;
             _observedPhase = flow?.Phase ?? BattleFlowPhase.PlayerCommand;
-            if (_call is not null || flow is null || _host._battleRenderer is not { } renderer || flow.Phase == BattleFlowPhase.ActionSequence)
+            if (_call is not null || _finalEntrance is not null || flow is null || _host._battleRenderer is not { } renderer || flow.Phase is BattleFlowPhase.ActionSequence or BattleFlowPhase.FinalTransition)
             {
                 return;
             }
@@ -135,6 +323,17 @@ public partial class GameHost
         private void Cancel()
         {
             _call = null;
+            _finalMessage?.Cancel();
+            _finalMessage = null;
+            _finalScript?.Cancel();
+            _finalScript = null;
+            if (_finalEntrance is { Swapped: true } && _host._battleRenderer is { } renderer && _host._battleFlow is { } flow)
+            {
+                Rebuild(renderer, flow, flow.State.ActivePlayerFighter?.Id ?? 0, flow.State.ActiveEnemyFighter?.Id ?? 0);
+            }
+
+            _finalEntrance?.Cancel();
+            _finalEntrance = null;
             _host._battleRenderer?.ActorScene.Active = false;
         }
 

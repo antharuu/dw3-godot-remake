@@ -155,6 +155,22 @@ public sealed class BattleActionTimelineTests
     }
 
     [Fact]
+    public void SuccessfulEndIsDistinctFromCancellation()
+    {
+        var property = typeof(BattleActionTimeline).GetProperty("Succeeded");
+        Assert.NotNull(property);
+        var completed = new BattleActionTimeline(MinimalScript((BattleActionOpcode.End, [])), TestContext());
+        var cancelled = new BattleActionTimeline(MinimalScript((BattleActionOpcode.End, [])), TestContext());
+        Assert.False(Assert.IsType<bool>(property.GetValue(completed)));
+        completed.Advance();
+        cancelled.Cancel();
+        Assert.True(Assert.IsType<bool>(property.GetValue(completed)));
+        Assert.False(Assert.IsType<bool>(property.GetValue(cancelled)));
+        completed.Cancel();
+        Assert.True(Assert.IsType<bool>(property.GetValue(completed)));
+    }
+
+    [Fact]
     public void Cancel_MarksComplete_NoFurtherEvents()
     {
         var script = MinimalScript((BattleActionOpcode.Wait, [100]), (BattleActionOpcode.End, []));

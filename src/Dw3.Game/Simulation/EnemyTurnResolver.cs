@@ -120,21 +120,7 @@ public sealed class EnemyTurnResolver(BattleState state)
             return true;
         }
 
-        bool wasAsleep = (target.Flags & FighterFlags.Asleep) != 0;
-        int damage = state.ResolveHitSequence(BattleSide.Enemy, tech, attacker.Stats, target, false, hitIndex => ResolveTechniqueHit(tech, attacker, target, rng, hitIndex));
-        bool statusHandled = state.ApplyMarkedStatus(BattleSide.Enemy, tech, damage, rng);
-        if (wasAsleep)
-        {
-            WakePlayerAfterHits(damage, rng);
-        }
-
-        if (!statusHandled)
-        {
-            ApplyEnemyEffectAfterHits(tech, target, state.LastResolvedDamage, rng);
-        }
-
-        state.TickBlastGauge(damage, rng);
-
+        ResolveTechniqueBody(tech, attacker, target, rng);
         state.ConsumeCharge(BattleSide.Enemy);
         EndTurn(rng);
         return true;
@@ -234,6 +220,49 @@ public sealed class EnemyTurnResolver(BattleState state)
         }
     }
 
+    /// <summary>Resolves an already scheduled final restoration without charging MP or changing the turn queue.</summary>
+    /// <param name="tech">Selected source technique.</param>
+    /// <param name="rng">Shared battle random stream.</param>
+    /// <returns>Whether a supported restoration was resolved.</returns>
+    internal bool ResolveFinalRestoration(TechData tech, IBattleRng rng)
+    {
+        var attacker = state.ActiveEnemyFighter;
+        var target = state.ActivePlayerFighter;
+        if (attacker is not { IsKnockedOut: false } || target is not { IsKnockedOut: false }
+            || !BattleTechniqueEffectResolver.RequiresHitSequence(tech)
+            || !BattleTechniqueEffectResolver.CanExecute(BattleSide.Enemy, tech)
+            || !DoubleMagicTechniqueSelector.HasRequiredDamageEntries(tech, state.Techs))
+        {
+            return false;
+        }
+
+        ResolveTechniqueBody(tech, attacker, target, rng);
+        return true;
+    }
+
+    /// <summary>Resolves the hit, status and gauge effects shared by enemy technique actions.</summary>
+    /// <param name="tech">Technique used.</param>
+    /// <param name="attacker">Enemy attacker.</param>
+    /// <param name="target">Player target.</param>
+    /// <param name="rng">Shared battle random stream.</param>
+    private void ResolveTechniqueBody(TechData tech, BattleFighter attacker, BattleFighter target, IBattleRng rng)
+    {
+        bool wasAsleep = (target.Flags & FighterFlags.Asleep) != 0;
+        int damage = state.ResolveHitSequence(BattleSide.Enemy, tech, attacker.Stats, target, false, hitIndex => ResolveTechniqueHit(tech, attacker, target, rng, hitIndex));
+        bool statusHandled = state.ApplyMarkedStatus(BattleSide.Enemy, tech, damage, rng);
+        if (wasAsleep)
+        {
+            WakePlayerAfterHits(damage, rng);
+        }
+
+        if (!statusHandled)
+        {
+            ApplyEnemyEffectAfterHits(tech, target, state.LastResolvedDamage, rng);
+        }
+
+        state.TickBlastGauge(damage, rng);
+    }
+
     /// <summary>Executes a decision; an attack or technique whose id the catalogue lacks only spends the turn.</summary>
     /// <param name="decision">The decision picked from the battle table.</param>
     /// <param name="rng">The battle's random source.</param>
@@ -317,9 +346,8 @@ public sealed class EnemyTurnResolver(BattleState state)
             return null;
         }
 
-        return state.Techs.TryGetValue(decision.TechId, out var tech)
-            ? tech
-            : throw new InvalidOperationException($"enemy-ai-technique-not-found action={decision.Kind} technique={decision.TechId}");
+        return BattleEnemyTechniqueLookup.Find(state, decision)
+            ?? throw new InvalidOperationException($"enemy-ai-technique-not-found action={decision.Kind} technique={decision.TechId}");
     }
 
     /// <summary>Computes an enemy technique hit and marks an effect-6 outcome before application.</summary>

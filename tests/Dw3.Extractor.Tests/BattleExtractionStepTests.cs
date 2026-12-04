@@ -78,6 +78,33 @@ public sealed class BattleExtractionStepTests : IDisposable
     }
 
     [Fact]
+    public void BattleVisualTablesAgreeAcrossJsonAndSqlite()
+    {
+        FabricatedDisc disc = BuildDisc(validEvolutionPointers: true);
+        using var error = new StringWriter();
+        int result = Cli.Run(["extract", "--disc", "x.cue", "--out", _root, "--only", "battle"], TextWriter.Null, error, _ => disc.Open());
+        Assert.True(result == 0, error.ToString());
+        using SqliteConnection db = new DataPackReader(_root).OpenDatabase();
+        using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "data", "battle", "battle.json")));
+        JsonElement tables = json.RootElement.GetProperty("finalVisualTables");
+        JsonElement effect = tables.GetProperty("effects")[0];
+        JsonElement element = tables.GetProperty("elements")[0];
+        Assert.Equal(10, effect.GetProperty("key").GetInt32());
+        Assert.Equal("10|201|202", Scalar(db, "SELECT effect || '|' || script_effect || '|' || script_sound FROM battle_final_effect_visuals WHERE effect = 10"));
+        Assert.Equal(201, effect.GetProperty("scriptEffect").GetInt32());
+        Assert.Equal(202, effect.GetProperty("scriptSound").GetInt32());
+        Assert.Equal(30, element.GetProperty("key").GetInt32());
+        Assert.Equal("30|203|204|205", Scalar(db, "SELECT element || '|' || script_effect || '|' || script_sound || '|' || script_stage FROM battle_final_element_visuals WHERE element = 30"));
+        Assert.Equal(203, element.GetProperty("scriptEffect").GetInt32());
+        Assert.Equal(204, element.GetProperty("scriptSound").GetInt32());
+        Assert.Equal(205, element.GetProperty("scriptStage").GetInt32());
+        Assert.Equal(6, tables.GetProperty("effects").GetArrayLength());
+        Assert.Equal(7, tables.GetProperty("elements").GetArrayLength());
+        Assert.Equal(6L, Scalar(db, "SELECT count(*) FROM battle_final_effect_visuals"));
+        Assert.Equal(7L, Scalar(db, "SELECT count(*) FROM battle_final_element_visuals"));
+    }
+
+    [Fact]
     public void DigivolutionDomainWritesEightPartnersOfFortyFourRecords()
     {
         FabricatedDisc disc = BuildDisc(validEvolutionPointers: true);
@@ -185,6 +212,9 @@ public sealed class BattleExtractionStepTests : IDisposable
             .Add("AAA/DAT/FIGHT/ACTIONS.BIN", actionsFile);
         Fabricate.FileSector(executable, 0x1CC, disc.LbaOf("AAA/DAT/FIGHT/FIGHTERS.BIN"));
         Fabricate.FileSector(executable, 0x300, disc.LbaOf("AAA/DAT/FIGHT/ACTIONS.BIN"));
+        byte[] visualOverlay = SyntheticFinalVisualOverlay();
+        disc.Add("AAA/PRO/WFIGHTMN.PRO", visualOverlay);
+        Fabricate.FileSector(executable, 0x208, disc.LbaOf("AAA/PRO/WFIGHTMN.PRO"));
         FabricatedImpact.Add(disc, executable);
         foreach (string name in new[] { "FSMFIGHT", "FSDIGNAM", "FSSKLNAM", "FSSKLINF", "FSITMNAM", "FSITMINF", "FSFGTRPT" })
         {
@@ -192,6 +222,29 @@ public sealed class BattleExtractionStepTests : IDisposable
         }
 
         return disc;
+    }
+
+    private static byte[] SyntheticFinalVisualOverlay()
+    {
+        var overlay = new byte[0x4F84 + (8 * 16)];
+        for (int i = 0; i < 6; i++)
+        {
+            Fabricate.U32(overlay, 0x4F30 + (i * 12), (uint)(10 + i));
+        }
+
+        Fabricate.U32(overlay, 0x4F30 + 4, 201);
+        Fabricate.U32(overlay, 0x4F30 + 8, 202);
+        Fabricate.U32(overlay, 0x4F30 + (6 * 12), uint.MaxValue);
+        for (int i = 0; i < 7; i++)
+        {
+            Fabricate.U32(overlay, 0x4F84 + (i * 16), (uint)(30 + i));
+        }
+
+        Fabricate.U32(overlay, 0x4F84 + 4, 203);
+        Fabricate.U32(overlay, 0x4F84 + 8, 204);
+        Fabricate.U32(overlay, 0x4F84 + 12, 205);
+        Fabricate.U32(overlay, 0x4F84 + (7 * 16), uint.MaxValue);
+        return overlay;
     }
 
     private static void WriteEquipmentItem(byte[] executable, int ordinal, byte type, uint pointer)

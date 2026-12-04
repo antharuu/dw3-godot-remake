@@ -38,6 +38,12 @@ public sealed class DataPackTests : IDisposable
     }
 
     [Fact]
+    public void FinalVisualTablesRequireANewerPackSchema()
+    {
+        Assert.True(DataPackSchema.Version > 24);
+    }
+
+    [Fact]
     public void ReaderRejectsDifferentSchemaVersion()
     {
         string data = Path.Combine(_root, "data");

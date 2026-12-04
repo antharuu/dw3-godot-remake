@@ -11,4 +11,8 @@ public sealed record HitDispatchedEvent(
     int AttackerId,
     int TargetId,
     IReadOnlyList<BattleHitEvent> HitEvents,
-    int DispatchIndex) : BattleSequenceEvent;
+    int DispatchIndex) : BattleSequenceEvent
+{
+    /// <summary>Gets an explicit terminal presentation reaction, separate from combat hits.</summary>
+    public BattleReactionMarker? TerminalReaction { get; init; }
+}

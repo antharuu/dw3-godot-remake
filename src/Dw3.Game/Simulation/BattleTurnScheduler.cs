@@ -4,8 +4,9 @@ namespace Dw3Production.Simulation;
 public sealed class BattleTurnScheduler
 {
     private const int Capacity = 99;
-    private readonly BattleScheduledEvent?[] _events = new BattleScheduledEvent?[Capacity];
-    private readonly int[] _generations = new int[Capacity];
+    private readonly BattleFinalQueueReservation _finalReservation = new();
+    private BattleScheduledEvent?[] _events = new BattleScheduledEvent?[Capacity];
+    private int[] _generations = new int[Capacity];
 
     /// <summary>Gets elapsed battle-time units removed from popped events.</summary>
     public int Elapsed { get; private set; }
@@ -19,8 +20,17 @@ public sealed class BattleTurnScheduler
     /// <summary>Gets the kind of the next queued event without consuming it.</summary>
     public BattleScheduledEventKind NextKind => EventAt(FindNextIndex()).Kind;
 
+    /// <summary>Gets a value indicating whether another event can occupy a free physical slot.</summary>
+    internal bool HasFreeSlot => SourceCount < Capacity;
+
+    /// <summary>Gets a value indicating whether a final-weakness expiry exists in the queue.</summary>
+    internal bool HasFinalWeaknessEnd => _events.Any(item => item?.Kind == BattleScheduledEventKind.FinalWeaknessEnd);
+
     /// <summary>Gets a value indicating whether a fighter knockout is awaiting announcement.</summary>
     internal bool HasPendingKnockout => _events.Any(item => item?.Kind == BattleScheduledEventKind.KnockOut);
+
+    /// <summary>Gets the number of occupied original-capacity slots.</summary>
+    internal int SourceCount => BattleFinalQueueReservation.SourceCount(Count, _events);
 
     /// <summary>Clears the queue and initializes the normal or ambush opening.</summary>
     /// <param name="playerSpeed">Active player speed.</param>
@@ -58,7 +68,7 @@ public sealed class BattleTurnScheduler
     public void EnqueueTurn(BattleSide side, int delay)
     {
         RemovePendingTurn(side);
-        BattleTurnSchedulerRules.AddIfSpace(Count, Capacity, () => Add(new BattleScheduledEvent(BattleTurnSchedulerRules.TurnKind(side), side, Math.Max(delay, 0))));
+        BattleTurnSchedulerRules.AddIfSpace(SourceCount, Capacity, () => Add(new BattleScheduledEvent(BattleTurnSchedulerRules.TurnKind(side), side, Math.Max(delay, 0))));
     }
 
     /// <summary>Calculates and enqueues one action-family turn.</summary>
@@ -80,11 +90,15 @@ public sealed class BattleTurnScheduler
     {
         int shift = Math.Max(requestedDelay, 2);
         ShiftAll(shift);
-        if (Count < Capacity)
-        {
-            Add(new BattleScheduledEvent(kind, side, 1, fighterSlot));
-        }
+        BattleTurnSchedulerRules.AddIfSpace(SourceCount, _finalReservation.Limit(kind, _events), () => Add(new BattleScheduledEvent(kind, side, 1, fighterSlot)));
     }
+
+    /// <summary>Schedules the source final-weakness expiry after 3000 battle-time units.</summary>
+    public void EnqueueFinalWeaknessEnd() =>
+        BattleTurnSchedulerRules.AddIfSpace(SourceCount, Capacity, () => Add(new BattleScheduledEvent(BattleScheduledEventKind.FinalWeaknessEnd, BattleSide.Enemy, 3000)));
+
+    /// <summary>Moves the first existing final-weakness expiry to one time unit without changing its slot.</summary>
+    public void ExpediteFinalWeaknessEnd() => BattleFinalQueue.ExpediteWeakness(_events);
 
     /// <summary>Queues the active partner's source-priority forced return to its base form.</summary>
     /// <param name="fighterSlot">Active player slot selected when the enemy action landed.</param>
@@ -110,7 +124,7 @@ public sealed class BattleTurnScheduler
             return;
         }
 
-        BattleTurnSchedulerRules.AddIfSpace(Count, Capacity, () => Add(new BattleScheduledEvent(BattleScheduledEventKind.PoisonDamage, side, 1000, fighterSlot, power)));
+        BattleTurnSchedulerRules.AddIfSpace(SourceCount, _finalReservation.Limit(BattleScheduledEventKind.PoisonDamage, _events), () => Add(new BattleScheduledEvent(BattleScheduledEventKind.PoisonDamage, side, 1000, fighterSlot, power)));
     }
 
     /// <summary>Removes a fighter's pending poison damage event.</summary>
@@ -131,7 +145,7 @@ public sealed class BattleTurnScheduler
             return;
         }
 
-        if (Count < Capacity)
+        if (SourceCount < Capacity)
         {
             Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecovery, side, 1000, fighterSlot, 0xBD));
         }
@@ -149,7 +163,7 @@ public sealed class BattleTurnScheduler
             return;
         }
 
-        if (Count < Capacity)
+        if (SourceCount < Capacity)
         {
             Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecovery, side, 1000, fighterSlot));
         }
@@ -178,7 +192,7 @@ public sealed class BattleTurnScheduler
     /// <param name="fighterSlot">Stable fighter slot.</param>
     public void RemoveFighterEvents(BattleSide side, int fighterSlot)
     {
-        for (var index = 0; index < Capacity; index++)
+        for (var index = 0; index < _events.Length; index++)
         {
             if (_events[index] is { } item && item.Side == side && item.FighterSlot == fighterSlot)
             {
@@ -202,7 +216,7 @@ public sealed class BattleTurnScheduler
             return;
         }
 
-        if (Count < Capacity)
+        if (SourceCount < Capacity)
         {
             Add(new BattleScheduledEvent(BattleScheduledEventKind.AutoRecoveryEnd, side, Math.Max(delay, 0), fighterSlot));
         }
@@ -223,7 +237,7 @@ public sealed class BattleTurnScheduler
         }
 
         Remove(kind, side, fighterSlot);
-        BattleTurnSchedulerRules.AddIfSpace(Count, Capacity, () => Add(new BattleScheduledEvent(kind, side, Math.Max(delay, 0), fighterSlot)));
+        BattleTurnSchedulerRules.AddIfSpace(SourceCount, _finalReservation.Limit(kind, _events), () => Add(new BattleScheduledEvent(kind, side, Math.Max(delay, 0), fighterSlot)));
     }
 
     /// <summary>Creates or refreshes the pending expiry of the battle's temporary field boost.</summary>
@@ -274,6 +288,45 @@ public sealed class BattleTurnScheduler
     public int RemainingTurnDelay(BattleSide side) =>
         _events.FirstOrDefault(item => item?.Kind == BattleTurnSchedulerRules.TurnKind(side)).GetValueOrDefault().Delay;
 
+    /// <summary>Reserves the final reaction extra slot before calculating its hit.</summary>
+    /// <returns>Exclusive token or null if unavailable.</returns>
+    internal object? ReserveFinalReactionSlot() => _finalReservation.Reserve(ref _events, ref _generations);
+
+    /// <summary>Checks an outstanding final action token before preparing its hit.</summary>
+    /// <param name="reservation">Previously acquired owner.</param>
+    /// <returns>Whether the token remains current.</returns>
+    internal bool OwnsFinalReservation(object reservation) => _finalReservation.Owns(reservation);
+
+    /// <summary>Opens the owning final action insertion window.</summary>
+    /// <param name="reservation">Exclusive action token.</param>
+    internal void BeginFinalCommit(object reservation) => _finalReservation.Begin(reservation);
+
+    /// <summary>Closes the owning final action insertion window.</summary>
+    /// <param name="reservation">Exclusive action token.</param>
+    internal void EndFinalCommit(object reservation) => _finalReservation.End(reservation);
+
+    /// <summary>Retains the reservation across a presentation boundary.</summary>
+    /// <param name="reservation">Exclusive action token.</param>
+    internal void PauseFinalCommit(object reservation) => _finalReservation.Pause(reservation);
+
+    /// <summary>Closes an insertion window, optionally retaining its token.</summary>
+    /// <param name="reservation">Exclusive token, when one was reserved.</param>
+    /// <param name="retain">Whether a later action phase still owns it.</param>
+    internal void CloseFinalCommit(object? reservation, bool retain) => _finalReservation.Close(reservation, retain);
+
+    /// <summary>Copies physical slots and generations for a prepared-action invariant.</summary>
+    /// <returns>Detached queue stamp.</returns>
+    internal BattleQueueStamp CaptureStamp() => new([.. _events], [.. _generations], Elapsed, Count);
+
+    /// <summary>Checks that a prepared action still sees the same physical queue.</summary>
+    /// <param name="stamp">Previously captured queue.</param>
+    /// <returns>Whether every slot, generation, count and time match.</returns>
+    internal bool MatchesStamp(BattleQueueStamp stamp) => stamp.Matches(_events, _generations, Elapsed, Count);
+
+    /// <summary>Advances the first pending side turn without replacing its queue slot.</summary>
+    /// <param name="side">Side whose pending turn is expedited.</param>
+    internal void ExpeditePendingTurn(BattleSide side) => BattleFinalQueue.Expedite(_events, side);
+
     /// <summary>Checks whether the next selected event belongs to the given side.</summary>
     /// <param name="side">Side attempting an action.</param>
     /// <returns>Whether its turn is selected, without changing the queue.</returns>
@@ -282,7 +335,7 @@ public sealed class BattleTurnScheduler
     /// <summary>Tests whether a defense expiry can refresh or occupy a free slot.</summary>
     /// <param name="fighterSlot">Player slot receiving the expiry.</param>
     /// <returns>Whether insertion or refresh is possible.</returns>
-    internal bool CanScheduleDefenseExpiry(int fighterSlot) => BattleTurnSchedulerRules.CanScheduleDefenseExpiry(_events, Count, fighterSlot);
+    internal bool CanScheduleDefenseExpiry(int fighterSlot) => BattleTurnSchedulerRules.CanScheduleDefenseExpiry(_events, SourceCount, fighterSlot);
 
     /// <summary>Removes the first matching event while preserving duplicate slots.</summary>
     /// <param name="kind">Status event kind.</param>
@@ -352,6 +405,7 @@ public sealed class BattleTurnScheduler
     private void Reset()
     {
         Array.Clear(_events);
+        _finalReservation.Reset();
         Count = 0;
         Elapsed = 0;
     }
@@ -390,7 +444,7 @@ public sealed class BattleTurnScheduler
         }
 
         int best = Array.FindIndex(_events, item => item.HasValue);
-        for (var index = best + 1; index < Capacity; index++)
+        for (var index = best + 1; index < _events.Length; index++)
         {
             if (_events[index] is { } candidate && BattleTurnSchedulerRules.ShouldReplaceBest(EventAt(best), candidate))
             {
@@ -405,7 +459,7 @@ public sealed class BattleTurnScheduler
     /// <param name="side">Side whose turn is replaced.</param>
     private void RemovePendingTurn(BattleSide side)
     {
-        for (var index = 0; index < Capacity; index++)
+        for (var index = 0; index < _events.Length; index++)
         {
             if (_events[index]?.Kind == BattleTurnSchedulerRules.TurnKind(side))
             {
@@ -421,7 +475,7 @@ public sealed class BattleTurnScheduler
     /// <param name="fighterSlot">Affected fighter slot.</param>
     private void Remove(BattleScheduledEventKind kind, BattleSide side, int fighterSlot)
     {
-        for (var index = 0; index < Capacity; index++)
+        for (var index = 0; index < _events.Length; index++)
         {
             if (_events[index] is { } item && item.Kind == kind && item.Side == side && item.FighterSlot == fighterSlot)
             {
@@ -442,7 +496,7 @@ public sealed class BattleTurnScheduler
     /// <returns>Backing queue index, or -1 when no matching event exists.</returns>
     private int Find(BattleScheduledEventKind kind, BattleSide side, int fighterSlot)
     {
-        for (var index = 0; index < Capacity; index++)
+        for (var index = 0; index < _events.Length; index++)
         {
             if (_events[index] is { } item && item.Kind == kind && item.Side == side && item.FighterSlot == fighterSlot)
             {
@@ -461,7 +515,7 @@ public sealed class BattleTurnScheduler
     /// <param name="transform">Delay transformation.</param>
     private void ReplaceDelays(Func<BattleScheduledEvent, int> transform)
     {
-        for (var index = 0; index < Capacity; index++)
+        for (var index = 0; index < _events.Length; index++)
         {
             if (_events[index] is { } item)
             {
@@ -480,7 +534,8 @@ public sealed class BattleTurnScheduler
     /// <param name="item">Event to add.</param>
     private void Add(BattleScheduledEvent item)
     {
-        int free = Array.FindIndex(_events, entry => !entry.HasValue);
+        int limit = _finalReservation.Limit(item.Kind, _events);
+        int free = Array.FindIndex(_events, 0, limit, entry => !entry.HasValue);
         if (free < 0)
         {
             throw new InvalidOperationException("Battle event queue capacity exceeded.");

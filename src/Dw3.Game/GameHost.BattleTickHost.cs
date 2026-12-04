@@ -1,3 +1,4 @@
+using Dw3Production.Presentation;
 using Dw3Production.Simulation;
 
 namespace Dw3Production;
@@ -30,7 +31,11 @@ public partial class GameHost
     void IBattleTickHost.TickBattleMenu() => TickBattleMenu();
 
     /// <inheritdoc/>
-    void IBattleTickHost.EnemyAct() => BattleFlow.EnemyAct(_battleRng);
+    void IBattleTickHost.EnemyAct()
+    {
+        BattleFlow.EnemyAct(_battleRng);
+        BattleFailureBanner.Present(this, BattleFlow.FinalNaturalPreparationFailure);
+    }
 
     /// <inheritdoc/>
     void IBattleTickHost.TickActionSequence() => TickBattleActionSequence();

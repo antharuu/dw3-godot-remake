@@ -1,3 +1,4 @@
+using Dw3.Data.Battle;
 using Dw3Production.Conversion;
 
 namespace Dw3Production.Simulation;
@@ -12,6 +13,46 @@ namespace Dw3Production.Simulation;
 /// </summary>
 public sealed class BattleFlowController
 {
+    private readonly BattleFinalScriptGate _finalScriptGate = new();
+    private readonly BattleFinalNaturalFailureGuard _finalNaturalGuard = new();
+    private BattleFinalFlow? _finalFlow;
+    private BattleFinalWeaknessCoordinator? _finalWeakness;
+
+    /// <summary>Gets the recoverable preflight failure for the final natural action.</summary>
+    public string? FinalActionFailure => _finalScriptGate.Failure;
+
+    /// <summary>Gets the retained exception after an interrupted final natural preparation.</summary>
+    public Exception? FinalNaturalPreparationFailure => _finalNaturalGuard.Failure;
+
+    /// <summary>Gets a value indicating whether the final enemy is in its weakness lifecycle.</summary>
+    public bool FinalEnemyWeakened => _finalWeakness?.Weakened == true;
+
+    /// <summary>Gets the final-encounter presentation awaiting host acknowledgement.</summary>
+    public BattleFinalPresentation FinalPresentation => _finalFlow?.Presentation ?? BattleFinalPresentation.None;
+
+    /// <summary>Gets the player technique recorded for the last final enemy.</summary>
+    public int FinalRecordedTechniqueId => _finalFlow?.RecordedTechniqueId ?? 0;
+
+    /// <summary>Gets the detached final copied technique, when prepared.</summary>
+    public TechData? FinalCopiedTechnique => _finalFlow?.CopiedTechnique;
+
+    /// <summary>Gets or sets the extracted visual mappings used when the final technique is assembled.</summary>
+    public FinalVisualMappings? FinalVisuals { get; set; }
+
+    /// <summary>Gets the damage captured before the final special action set HP to one.</summary>
+    public int FinalOneHpDamage => _finalFlow?.OneHpDamage ?? 0;
+
+    /// <summary>Gets the selected technique id for the one-HP final action.</summary>
+    public int FinalOneHpTechniqueId => _finalFlow?.OneHpTechniqueId ?? 0;
+
+    /// <summary>Gets the explicit waiting final fighter entrance, if any.</summary>
+    public BattleFinalEntranceRequest? FinalEntrance => FinalPresentation switch
+    {
+        BattleFinalPresentation.SecondEntrance when State.Enemies[1] is { } fighter => new(FinalPresentation, 1, fighter),
+        BattleFinalPresentation.LastEntrance when State.Enemies[2] is { } fighter => new(FinalPresentation, 2, fighter),
+        _ => null,
+    };
+
     /// <summary>Gets or sets the technique used by the Attack command: the active partner's first learned skill,
     /// which is how the original menu resolves its basic attack.</summary>
     public TechData PlayerBasicTech { get; set; } = new();
@@ -97,12 +138,23 @@ public sealed class BattleFlowController
     /// <summary>Gets the outcome of the battle state, <see cref="BattleOutcome.None"/> while the battle goes on.</summary>
     public BattleOutcome Outcome => State.Outcome;
 
+    /// <summary>Acknowledges the currently pending final presentation boundary.</summary>
+    /// <param name="expected">Boundary whose successful completion is acknowledged.</param>
+    /// <param name="rng">Shared battle random stream.</param>
+    /// <returns>Whether a pending boundary advanced.</returns>
+    public bool AcknowledgeFinalPresentation(BattleFinalPresentation expected, IBattleRng rng) =>
+        _finalFlow?.Acknowledge(expected, rng, AdvancePhase, () => false) == true;
+
     /// <summary>Begins a battle from an already-initialised state, on the player's turn.</summary>
     /// <param name="state">The initialised state, whose technique catalogue is replaced by <see cref="Techs"/>.</param>
     public void Start(BattleState state)
     {
+        _finalWeakness?.Close();
+        _finalNaturalGuard.ResetFor(state);
         PendingSequenceContext = null;
         State = state;
+        _finalFlow = new BattleFinalFlow(state) { VisualMappings = FinalVisuals };
+        _finalWeakness = new BattleFinalWeaknessCoordinator(state);
         State.DeferKnockoutDispatch = true;
         State.Techs = Techs;
         State.ActiveFormChangedCallback = RefreshActivePartnerCatalog;
@@ -201,18 +253,40 @@ public sealed class BattleFlowController
     /// <param name="rng">The battle's random source, drawn by the action conditions and the hit.</param>
     public void EnemyAct(IBattleRng rng)
     {
-        if (Phase != BattleFlowPhase.EnemyTurn || !PrepareTurn(BattleSide.Enemy, rng))
+        BattleFlowPhase? interrupted = _finalScriptGate.PrepareEnemy(this, () => BattleFinalFlow.PrepareEnemy(
+            () => Phase,
+            () => PrepareTurn(BattleSide.Enemy, rng),
+            _finalFlow,
+            () => _finalWeakness?.TrySkipEnemyTurn(rng) == true,
+            AdvancePhase,
+            () => _finalWeakness?.TryBeginRestoration(rng) == true,
+            () => _finalWeakness?.RestorationBlocked == true));
+        if (interrupted is { } phase)
         {
+            Phase = phase;
             return;
         }
 
         SequencePresentation.Capture(State);
+        if (_finalNaturalGuard.TryStart(State, rng, out var natural, out bool blocked))
+        {
+            if (blocked)
+            {
+                return;
+            }
+
+            PendingSequenceContext = _finalScriptGate.Attach(natural);
+            SetMessage("technique", NameTokens(State.ActiveEnemyFighter));
+            AdvancePhase();
+            return;
+        }
 
         // Capture identities before the action mutates state (KO may swap the active fighters).
         int attackerId = State.ActiveEnemyFighter?.Id ?? 0;
         int targetId = State.ActivePlayerFighter?.Id ?? 0;
         var decision = State.RunEnemyTurn(rng);
         TryCaptureEnemySequenceContext(decision, attackerId, targetId);
+        PendingSequenceContext = _finalScriptGate.Attach(PendingSequenceContext);
         var enemy = State.ActiveEnemyFighter;
         SetMessage(decision.Kind is EnemyActionKind.Technique1 or EnemyActionKind.Technique2 ? "technique" : "actor", NameTokens(enemy));
         AdvancePhase();
@@ -259,8 +333,8 @@ public sealed class BattleFlowController
     /// <returns>The pending context, or null when no sequence was queued.</returns>
     public ActionSequenceContext? ConsumeSequenceContext()
     {
-        var ctx = PendingSequenceContext;
-        PendingSequenceContext = null;
+        var ctx = BattleSequenceBoundary.Take(PendingSequenceContext, out var remaining);
+        PendingSequenceContext = remaining;
         return ctx;
     }
 
@@ -275,6 +349,10 @@ public sealed class BattleFlowController
         ActionResult = BattleActionResult.Create(context, ShowResultPage);
         return ActionResult is not null;
     }
+
+    /// <summary>Starts a deferred action-event result page.</summary>
+    /// <param name="page">The event result.</param>
+    public void BeginActionEventPage(BattleActionResultPage page) => ActionResult = new BattleActionResult([page], ShowResultPage);
 
     /// <summary>Advances the result message one source frame. <see cref="CompleteActionSequence"/> drops it.</summary>
     /// <param name="confirmPressed">Whether Cross was newly pressed this frame.</param>
@@ -295,7 +373,70 @@ public sealed class BattleFlowController
 
     /// <summary>Completes a running action sequence and advances to the next turn phase.
     /// Must be called by the host when the timeline's End opcode fires or when it is cancelled.</summary>
-    public void CompleteActionSequence()
+    public void CompleteActionSequence() => BattleSequenceBoundary.Complete(PendingSequenceContext, CompleteActionSequenceCore);
+
+    /// <summary>Acknowledges restoration only with its validated detached action script.</summary>
+    /// <param name="script">Detached action script.</param>
+    /// <param name="rng">Shared battle random stream.</param>
+    /// <returns>Whether restoration started.</returns>
+    internal bool AcknowledgeFinalRestoration(BattleActionScript script, IBattleRng rng) =>
+        BattleFinalAcknowledgement.TryStart(this, script, () => _finalFlow?.Acknowledge(
+            BattleFinalPresentation.RestorationAnnouncement, rng, AdvancePhase, () => StartFinalRestoration(rng)) == true);
+
+    /// <summary>Restores an uncommitted final action after playback cancellation.</summary>
+    /// <param name="context">Prepared action retained by its runner.</param>
+    internal void RestoreFinalSequence(ActionSequenceContext context) => PendingSequenceContext = context;
+
+    /// <summary>Transfers a prepared retaliation to the same sequence runner.</summary>
+    /// <param name="context">Prepared enemy action.</param>
+    internal void StartFinalRetaliation(ActionSequenceContext context)
+    {
+        SequencePresentation.Capture(State);
+        PendingSequenceContext = context;
+    }
+
+    /// <summary>Expedites an existing weakness expiry after the retaliation result pages.</summary>
+    internal void FinishFinalRetaliation() => State.GetTechniqueScheduler().ExpediteFinalWeaknessEnd();
+
+    /// <summary>Attaches the detached script validated for the pending restoration action.</summary>
+    /// <param name="script">Previously validated script.</param>
+    internal void AttachFinalRestorationScript(BattleActionScript script) =>
+        PendingSequenceContext = PendingSequenceContext! with { FrozenScript = script };
+
+    /// <summary>Provides the script source used to preflight final natural actions.</summary>
+    /// <param name="scripts">Action-script source used by the sequence runner.</param>
+    internal void ConfigureFinalScripts(IActionScriptProvider scripts) => _finalScriptGate.Configure(scripts);
+
+    /// <summary>Records a qualifying final-battle technique after playback starts.</summary>
+    /// <param name="context">Frozen action presentation context.</param>
+    internal void RecordFinalTechniqueStarted(ActionSequenceContext context)
+    {
+        _finalFlow?.RecordTechnique(context.FinalRecordableTechniqueId);
+        _finalWeakness?.Started(context);
+    }
+
+    /// <summary>Freezes a pair action using the same presentation boundary as an ordinary technique.</summary>
+    /// <param name="technique">Selected pair technique.</param>
+    /// <param name="attackerId">Outgoing fighter before resolution.</param>
+    /// <param name="targetId">Original enemy before resolution.</param>
+    /// <param name="rng">Action random stream retained for a final reaction.</param>
+    internal void CapturePairSequence(TechData technique, int attackerId, int targetId, IBattleRng rng) =>
+        TryCapturePlayerSequenceContext(technique, attackerId, targetId, rng);
+
+    /// <summary>Advances the shared phase machine after a pair action has spent the player's turn.</summary>
+    internal void AdvanceAfterPairTechnique() => AdvancePhase();
+
+    /// <summary>Retains a failed final enemy boundary without redispatching it.</summary>
+    /// <param name="error">Observed preparation exception.</param>
+    internal void RecordFinalNaturalFailure(Exception error) => _finalNaturalGuard.Record(error);
+
+    /// <summary>Prepares the player action boundary for a pair command.</summary>
+    /// <param name="rng">Shared battle stream for due events.</param>
+    /// <returns>Whether the player's turn remains selected.</returns>
+    internal bool PreparePairTurn(IBattleRng rng) => PrepareTurn(BattleSide.Player, rng);
+
+    /// <summary>Completes a sequence after its guarded boundary.</summary>
+    private void CompleteActionSequenceCore()
     {
         PendingSequenceContext = null;
         ActionResult = null;
@@ -304,21 +445,6 @@ public sealed class BattleFlowController
         AdvancePhase();
     }
 
-    /// <summary>Freezes a pair action using the same presentation boundary as an ordinary technique.</summary>
-    /// <param name="technique">Selected pair technique.</param>
-    /// <param name="attackerId">Outgoing fighter before resolution.</param>
-    /// <param name="targetId">Original enemy before resolution.</param>
-    internal void CapturePairSequence(TechData technique, int attackerId, int targetId) =>
-        TryCapturePlayerSequenceContext(technique, attackerId, targetId);
-
-    /// <summary>Advances the shared phase machine after a pair action has spent the player's turn.</summary>
-    internal void AdvanceAfterPairTechnique() => AdvancePhase();
-
-    /// <summary>Prepares the player action boundary for a pair command.</summary>
-    /// <param name="rng">Shared battle stream for due events.</param>
-    /// <returns>Whether the player's turn remains selected.</returns>
-    internal bool PreparePairTurn(IBattleRng rng) => PrepareTurn(BattleSide.Player, rng);
-
     /// <summary>Gets whether a root command is enabled for the active fighter, matching the displayed line.</summary>
     /// <param name="command">Root command being submitted by an input or API caller.</param>
     /// <returns>Whether the command is enabled and may reach the simulation.</returns>
@@ -326,7 +452,7 @@ public sealed class BattleFlowController
     {
         IReadOnlyList<BattleMenuLine> lines = RootMenuLines();
         int index = (int)command;
-        return index >= 0 && index < lines.Count && lines[index].Enabled;
+        return lines.ElementAtOrDefault(index)?.Enabled == true;
     }
 
     /// <summary>Consumes one of <paramref name="itemId"/> from the bag and applies its effect
@@ -374,24 +500,38 @@ public sealed class BattleFlowController
             return EnemyBasicTech;
         }
 
-        Techs.TryGetValue(decision.TechId, out var tech);
-        return tech;
+        return BattleEnemyTechniqueLookup.Find(State, decision);
     }
 
     /// <summary>Captures a player sequence context when the technique has a valid script selector.</summary>
     /// <param name="tech">The technique used for the action.</param>
     /// <param name="attackerId">Player fighter id captured before the action.</param>
     /// <param name="targetId">Enemy fighter id captured before the action.</param>
-    private void TryCapturePlayerSequenceContext(TechData tech, int attackerId, int targetId) =>
-        PendingSequenceContext = ActionSequenceContext.TryCapture(
+    /// <param name="rng">Action random stream, when available for final retaliation.</param>
+    private void TryCapturePlayerSequenceContext(TechData tech, int attackerId, int targetId, IBattleRng? rng = null)
+    {
+        var context = ActionSequenceContext.TryCapture(
             BattleSide.Player, tech, attackerId, targetId, State.LastHitEvents, State.TakeLastRecovery());
+        BattleFinalUnscriptedWeakness.Complete(State, tech, context);
+        PendingSequenceContext = BattleFinalRetaliation.Attach(State, tech, context, rng);
+    }
+
+    /// <summary>Starts the restoration action after its announcement.</summary>
+    /// <param name="rng">Shared battle random stream.</param>
+    /// <returns>Whether the action context was created.</returns>
+    private bool StartFinalRestoration(IBattleRng rng)
+    {
+        PendingSequenceContext = _finalWeakness?.StartRestoration(rng);
+        return PendingSequenceContext is not null;
+    }
 
     /// <summary>Moves to the next phase after a spent turn: <see cref="BattleFlowPhase.Ended"/> with a won or lost message once an outcome exists, <see cref="BattleFlowPhase.ActionSequence"/> when a sequence context was captured, otherwise the turn of whichever side the state schedules next. The message is cleared when the player gets the menu back.</summary>
     private void AdvancePhase()
     {
-        if (PendingSequenceContext is not null)
+        BattleFlowPhase? waiting = BattleFinalFlow.WaitingPhase(PendingSequenceContext, _finalFlow);
+        if (waiting is { } phase)
         {
-            Phase = BattleFlowPhase.ActionSequence;
+            Phase = phase;
             return;
         }
 
@@ -403,6 +543,7 @@ public sealed class BattleFlowController
             return;
         }
 
+        _finalWeakness?.DispatchExpiry();
         TransitionToNextTurn();
     }
 
@@ -410,8 +551,11 @@ public sealed class BattleFlowController
     /// <param name="side">Side requested by the caller.</param>
     /// <param name="rng">Shared battle random stream.</param>
     /// <returns>Whether the requested side still owns the next turn.</returns>
-    private bool PrepareTurn(BattleSide side, IBattleRng rng) =>
-        BattleTurnBoundary.Prepare(State, side, rng, FinishDueOutcome, TransitionToNextTurn);
+    private bool PrepareTurn(BattleSide side, IBattleRng rng)
+    {
+        _finalWeakness?.DispatchExpiry();
+        return BattleTurnBoundary.Prepare(State, side, rng, FinishDueOutcome, TransitionToNextTurn);
+    }
 
     /// <summary>Moves to the terminal phase after a due event ends the battle.</summary>
     private void FinishDueOutcome()
@@ -421,17 +565,7 @@ public sealed class BattleFlowController
     }
 
     /// <summary>Sets the outcome message text when the battle ended with a win or loss.</summary>
-    private void SetOutcomeMessage()
-    {
-        if (State.Outcome == BattleOutcome.Won)
-        {
-            SetMessage("won");
-        }
-        else if (State.Outcome == BattleOutcome.Lost)
-        {
-            SetMessage("lost");
-        }
-    }
+    private void SetOutcomeMessage() => BattleOutcomeMessage.Apply(State.Outcome, key => SetMessage(key));
 
     /// <summary>Transitions to the next player or enemy turn without checking for pending sequences or outcomes.</summary>
     private void TransitionToNextTurn()
@@ -456,7 +590,7 @@ public sealed class BattleFlowController
             return false;
         }
 
-        TryCapturePlayerSequenceContext(PlayerBasicTech, attackerId, targetId);
+        TryCapturePlayerSequenceContext(PlayerBasicTech, attackerId, targetId, rng);
         SetMessage("basicAttack", NameTokens(actor));
         return true;
     }
@@ -487,7 +621,7 @@ public sealed class BattleFlowController
             ItemStock[stolenItem.Value] = Math.Min(existing + 1, BattleConst.MaxItemCount);
         }
 
-        TryCapturePlayerSequenceContext(technique.Tech, attackerId, targetId);
+        TryCapturePlayerSequenceContext(technique.Tech, attackerId, targetId, rng);
         SetMessage("technique", NameTokens(actor), technique.Text?.Tokens ?? []);
         return true;
     }

@@ -97,6 +97,7 @@ internal static class BattleLoadoutJsonParser
             ["noEffect"] = Template(0x2F),
             ["noMp"] = Template(37),
             ["recovered"] = Template(0x22, "value"),
+            ["drainHp"] = Template(0x22, "value"),
             ["sideRecovered"] = Template(0x22, "value"),
             ["switch"] = Template(56, "actor"),
             ["switchIn"] = Template(0x39, "actor"),
@@ -104,6 +105,8 @@ internal static class BattleLoadoutJsonParser
             ["blastReturn"] = Template(0x62, "actor"),
             ["dedigivolve"] = Template(0x47, "actor"),
             ["won"] = Template(82),
+            ["wokeUp"] = Template(0x2B),
+            ["lowerAttack"] = Template(0x33),
         };
         var reportTemplates = new Dictionary<string, int>
         {

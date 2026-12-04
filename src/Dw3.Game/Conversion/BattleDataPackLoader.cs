@@ -23,6 +23,10 @@ public sealed class BattleDataPackLoader : IDisposable
         _database = pack.OpenDatabase();
     }
 
+    /// <summary>Reads copied-technique visual tables from the active pack.</summary>
+    /// <returns>Detached visual mappings.</returns>
+    public FinalVisualMappings LoadFinalVisualMappings() => BattleFinalVisualReader.Read(_database);
+
     /// <summary>Returns the absolute path to the 3D model JSON for the given fighter id, or throws if absent.</summary>
     /// <param name="fighterId">The numeric fighter id to look up.</param>
     /// <returns>The absolute path to the model JSON file.</returns>

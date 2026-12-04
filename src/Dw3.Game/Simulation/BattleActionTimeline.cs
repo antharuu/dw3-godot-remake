@@ -42,6 +42,9 @@ public sealed class BattleActionTimeline
     /// <summary>Gets a value indicating whether End and all required children completed.</summary>
     public bool IsComplete => _complete;
 
+    /// <summary>Gets a value indicating whether the explicit End request was successfully acknowledged.</summary>
+    public bool Succeeded { get; private set; }
+
     /// <summary>Gets the next unconsumed command index.</summary>
     public int Cursor => _cursor;
 
@@ -95,6 +98,7 @@ public sealed class BattleActionTimeline
             {
                 events.Add(ev);
                 _complete = ev is SequenceEndedEvent;
+                Succeeded = _complete;
             }
 
             if (command.Opcode == BattleActionOpcode.Wait)
@@ -155,7 +159,7 @@ public sealed class BattleActionTimeline
         return command.Opcode switch
         {
             BattleActionOpcode.End or BattleActionOpcode.AlternateEnd => new SequenceEndedEvent(_context.AttackerSide, _context.AttackerId, _context.TargetId),
-            BattleActionOpcode.HitDispatch => new HitDispatchedEvent(_context.AttackerSide, _context.AttackerId, _context.TargetId, _context.HitEvents, a[0]),
+            BattleActionOpcode.HitDispatch => new HitDispatchedEvent(_context.AttackerSide, _context.AttackerId, _context.TargetId, _context.HitEvents, a[0]) { TerminalReaction = _context.TerminalReaction },
             BattleActionOpcode.Model when a is [0, _, 0] => null,
             BattleActionOpcode.Model when a is [5, _, 0] => null,
             BattleActionOpcode.Model when a is [5, var actor, var kind, ..] => new ModelJumpEvent(_context.AttackerSide, actor, kind, a.Count == 4 ? a[3] : 0),

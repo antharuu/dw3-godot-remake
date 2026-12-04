@@ -53,4 +53,8 @@ public sealed class TechData
 
     /// <summary>Gets or sets the number of hits the technique deals.</summary>
     public int HitCount { get; set; }
+
+    /// <summary>Creates a detached value copy without mutating the shared catalogue.</summary>
+    /// <returns>Independent mutable technique.</returns>
+    internal TechData Copy() => (TechData)MemberwiseClone();
 }

@@ -667,6 +667,7 @@ public partial class GameHost : Node2D, IDiagnosticProbeHost, IBattleMenuDriverH
     /// </summary>
     private void EndBattle()
     {
+        BattleFailureBanner.Clear(this);
         var outcome = _battleFlow?.Outcome ?? BattleOutcome.None;
         _battleRenderer?.Hide();
         _fightReportRenderer?.Hide();
@@ -775,7 +776,7 @@ public partial class GameHost : Node2D, IDiagnosticProbeHost, IBattleMenuDriverH
         _battleReport = resolution.Report;
         _fightReportInput = resolution.FightReport;
         _fightReportSettlement = resolution.Settlement;
-        _battleRenderer?.BeginVictoryAudio();
+        BattleVictoryAudio.Play(flow, () => _battleRenderer?.BeginVictoryAudio());
         QuietLog.Info($"{resolution.Log} session-money={_playerSession?.Money}");
     }
 

@@ -62,4 +62,10 @@ public enum BattleScheduledEventKind
 
     /// <summary>A queued fighter knockout.</summary>
     KnockOut,
+
+    /// <summary>Priority entrance of the final battle's third enemy.</summary>
+    FinalLastEntrance,
+
+    /// <summary>Expiry of the final enemy's temporary weakness.</summary>
+    FinalWeaknessEnd,
 }

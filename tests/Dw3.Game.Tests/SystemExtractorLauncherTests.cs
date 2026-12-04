@@ -469,14 +469,12 @@ public sealed class SystemExtractorLauncherTests
                 File.WriteAllText(Path.Combine(fixture.Bin, "extract.go"), string.Empty);
                 string marker = Path.Combine(fixture.Bin, "extract.child.pid");
                 Assert.True(SpinWait.SpinUntil(() => File.Exists(marker), 5000));
-                int pid = int.Parse(File.ReadAllText(marker), System.Globalization.CultureInfo.InvariantCulture);
-                using (var child = System.Diagnostics.Process.GetProcessById(pid))
-                {
-                    Assert.False(child.HasExited);
-                }
-
+                int pid = int.Parse(ReadMarkerAsync(marker).GetAwaiter().GetResult(), System.Globalization.CultureInfo.InvariantCulture);
+                using var child = System.Diagnostics.Process.GetProcessById(pid);
+                _ = child.Handle;
+                Assert.False(child.HasExited);
                 Assert.Throws<TimeoutException>(() => WaitForFakeExtractor(process.Process, job, 500));
-                Assert.Throws<ArgumentException>(() => System.Diagnostics.Process.GetProcessById(pid));
+                Assert.True(child.WaitForExit(5000));
                 Assert.True(process.Process.HasExited);
             });
     }

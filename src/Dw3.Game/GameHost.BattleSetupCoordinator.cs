@@ -38,6 +38,7 @@ public partial class GameHost
             var input = new BattleSessionBuildInput(fighters, techs, encounters, encounterIndex, session, items, text, _host._battleRng, _host.DigivolutionData);
             BattleFlowController flow = BuildUnstarted(input, out BattleSetup setup, out int activeDigimon);
             LastSetup = setup;
+            flow.FinalVisuals = setup.Battle == 0x144 ? _host.BattleLoader.LoadFinalVisualMappings() : null;
             flow.Start(CreateOpeningState(setup, activeDigimon, _host._battleRng));
             _host._battleNameIds = new Dictionary<int, int>(flow.NameIds);
             return flow;

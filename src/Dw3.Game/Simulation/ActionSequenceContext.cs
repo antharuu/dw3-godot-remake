@@ -1,3 +1,5 @@
+using Dw3.Data.Battle;
+
 namespace Dw3Production.Simulation;
 
 /// <summary>Frozen identity and pre-resolved hit context captured before a damaging action starts its timeline.
@@ -14,6 +16,15 @@ public sealed record ActionSequenceContext(
     IReadOnlyList<BattleHitEvent> HitEvents,
     int ScriptSelector)
 {
+    /// <summary>Gets the prevalidated restoration script, when the final message owns its resource.</summary>
+    public BattleActionScript? FrozenScript { get; init; }
+
+    /// <summary>Gets the eligible source technique id to record when this playback starts.</summary>
+    public int FinalRecordableTechniqueId { get; init; }
+
+    /// <summary>Gets an explicit source-authored terminal reaction when no combat hit was resolved.</summary>
+    public BattleReactionMarker? TerminalReaction { get; init; }
+
     /// <summary>Gets the resolved optional action stage, minus one for no stage change.</summary>
     public int ScriptStage { get; init; } = -1;
 
@@ -28,6 +39,18 @@ public sealed record ActionSequenceContext(
 
     /// <summary>Gets frozen sound-substitution results. Only marker 3 selects the miss sound.</summary>
     public IReadOnlyList<int> SoundResults { get; init; } = [0, 0, 0, 0];
+
+    /// <summary>Gets the prepared final hit to commit after successful playback.</summary>
+    internal BattlePreparedFinalHit? PreparedFinalHit { get; init; }
+
+    /// <summary>Gets the reaction retained from this player action, if eligible.</summary>
+    internal BattleFinalRetaliation? FinalRetaliation { get; init; }
+
+    /// <summary>Gets a value indicating whether this is the final enemy's retaliation.</summary>
+    internal bool IsFinalRetaliation { get; init; }
+
+    /// <summary>Gets a value indicating whether a final non-offensive action advances weakness expiry.</summary>
+    internal bool FinalExpediteWeakness { get; init; }
 
     /// <summary>Builds a context when the technique has a valid script selector, even without damage events;
     /// returns null otherwise. Callers assign the result to <c>PendingSequenceContext</c> without branching.</summary>
@@ -53,6 +76,7 @@ public sealed record ActionSequenceContext(
 
         return new ActionSequenceContext(side, attackerId, targetId, [.. hitEvents], tech.Script)
         {
+            FinalRecordableTechniqueId = BattleFinalTechniqueRule.RecordableId(side, tech),
             ScriptStage = tech.ScriptStage == 0 ? -1 : tech.ScriptStage,
             ScriptEffect = tech.ScriptEffect,
             ScriptSound = tech.ScriptSound,

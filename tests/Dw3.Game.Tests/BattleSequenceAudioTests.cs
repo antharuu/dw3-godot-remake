@@ -73,6 +73,24 @@ public sealed class BattleSequenceAudioTests
         Assert.Single(backend.Started);
     }
 
+    [Fact]
+    public void StopBattleCueStopsOnlySequence89AndIsIdempotent()
+    {
+        var entry = new AudioProgramEntry(4, "prepared.wav", 127, 64, 60, 0);
+        var backend = new Backend();
+        var sequence = new PreparedAudioSequence([new(0, 0, 60, entry)], 10);
+        var consumer = new BattleAudioConsumer(new Dictionary<int, AudioProgramEntry>(), backend, new Dictionary<int, PreparedAudioSequence> { [89] = sequence, [9] = sequence });
+        consumer.Consume(new SoundRequestEvent(BattleSide.Player, 89, 0));
+        consumer.Consume(new SoundRequestEvent(BattleSide.Player, 9, 0));
+        var stop = new SoundRequestEvent(BattleSide.Player, 91, 0);
+        Assert.Equal(SequenceAcknowledgement.Applied, consumer.Consume(stop));
+        Assert.Equal(SequenceAcknowledgement.Applied, consumer.Consume(stop));
+        Assert.Equal(2, backend.Started.Count);
+        Assert.Single(backend.Stopped);
+        consumer.StopAll();
+        Assert.Equal(2, backend.Stopped.Count);
+    }
+
     private sealed class Backend : IBattleAudioBackend
     {
         public List<AudioProgramEntry> Started { get; } = [];

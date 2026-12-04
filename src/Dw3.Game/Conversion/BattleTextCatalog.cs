@@ -58,6 +58,24 @@ public sealed class BattleTextCatalog
     /// <returns>The resolved <see cref="BattleTextLine"/>.</returns>
     public BattleTextLine Technique(int id) => From(_data.TechniqueNames, id, $"SKLNAM id={id}");
 
+    /// <summary>Builds the pack-local final copied-technique announcement.</summary>
+    /// <param name="techniqueId">Recorded technique identifier.</param>
+    /// <returns>Two decoded message lines, or the missing sentinel.</returns>
+    public BattleTextLine FinalCopyAnnouncement(int techniqueId)
+    {
+        BattleTextLine first = MenuEntry(0x8C);
+        BattleTextLine template = MenuEntry(9);
+        BattleTextLine technique = Technique(techniqueId);
+        if (ReferenceEquals(first, BattleTextLine.Missing) || ReferenceEquals(template, BattleTextLine.Missing)
+            || ReferenceEquals(technique, BattleTextLine.Missing))
+        {
+            return BattleTextLine.Missing;
+        }
+
+        var second = new BattleTextLine(template.Tokens, [technique.Tokens], "MFIGHT entry=9 message=finalCopy");
+        return new BattleTextLine(first.Tokens, [], "MFIGHT entry=140 message=finalCopy", second, 22);
+    }
+
     /// <summary>Returns the skill info line for the given id.</summary>
     /// <param name="id">The skill info index.</param>
     /// <returns>The resolved <see cref="BattleTextLine"/>.</returns>
@@ -97,7 +115,7 @@ public sealed class BattleTextCatalog
             return BattleTextLine.Missing;
         }
 
-        var type = key switch { "technique" => 3, "damage" => 4, "recovered" => 8, "multiHitDamage" => 16, "digivolve" => 12, "item" => 14, "won" or "lost" or "enemySwitch" => 1, _ => 2 };
+        var type = key switch { "technique" => 3, "damage" => 4, "wokeUp" => 7, "recovered" => 8, "drainHp" => 18, "multiHitDamage" => 16, "digivolve" => 12, "item" => 14, "won" or "lost" or "enemySwitch" => 1, _ => 2 };
         if (type == 1)
         {
             return FromMenu(template.Entry, $"MFIGHT entry={template.Entry} message={key}");

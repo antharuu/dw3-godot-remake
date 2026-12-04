@@ -130,6 +130,9 @@ public sealed class BattleState
     /// <summary>Gets the side whose next queued turn wins the EU slot-sensitive selection.</summary>
     public BattleSide NextActor => _turnScheduler.Count == 0 ? BattleSide.Player : _turnScheduler.PeekNextTurnSide();
 
+    /// <summary>Gets or sets the detached technique used by the final enemy's copy action.</summary>
+    internal TechData? FinalCopiedTechnique { get; set; }
+
     /// <summary>Gets or sets a value indicating whether presentation owns the knockout dispatch boundary.</summary>
     internal bool DeferKnockoutDispatch { get; set; }
 
@@ -159,6 +162,7 @@ public sealed class BattleState
         var state = new BattleState
         {
             BattleId = setup.Battle,
+            Kind = BattleFinalFlow.InitialKind(setup.Battle),
             EncounterKind = setup.EncounterKind,
             StarterDigimonIds = setup.StarterDigimonIds,
         };
@@ -553,7 +557,7 @@ public sealed class BattleState
     /// (<see cref="BattleEnemyAi.PickAction"/>) and executes it.</summary>
     /// <param name="rng">The battle's random source.</param>
     /// <returns>The decision taken, <see cref="EnemyDecision.None"/> when the table is empty and the enemy does nothing.</returns>
-    public EnemyDecision RunEnemyTurn(IBattleRng rng) => _enemyTurn.RunTurn(rng);
+    public EnemyDecision RunEnemyTurn(IBattleRng rng) => BattleFinalEnemyTurn.Dispatch(this, _enemyTurn, rng);
 
     /// <summary>Decides the enemy's action from its fighter table without executing it.</summary>
     /// <param name="rng">The battle's random source, drawn by chance conditions.</param>
@@ -592,6 +596,12 @@ public sealed class BattleState
     /// <summary>Re-arms the enemy after an unsuccessful run-away attempt.</summary>
     /// <param name="rng">The battle random source used for the attempt.</param>
     internal void AdvanceEnemyRunAway(IBattleRng rng) => ScheduleTurn(BattleSide.Enemy, BattleActionDelayKind.RunAway, rng);
+
+    /// <summary>Resolves an already scheduled final restoration without consuming another turn or MP.</summary>
+    /// <param name="tech">Selected source technique.</param>
+    /// <param name="rng">Shared battle random stream.</param>
+    /// <returns>Whether the action was resolved.</returns>
+    internal bool ResolveFinalRestoration(TechData tech, IBattleRng rng) => _enemyTurn.ResolveFinalRestoration(tech, rng);
 
     /// <summary>Gets the event queue for isolated technique effects.</summary>
     /// <returns>The shared queue.</returns>
@@ -748,6 +758,12 @@ public sealed class BattleState
     internal bool ApplyMarkedStatus(BattleSide side, TechData tech, int damage, IBattleRng rng) =>
         _statusCoordinator.ApplyMarkedFromSequence(side, tech, damage, _hitSequence.Events, rng);
 
+    /// <summary>Applies a final-action paralysis marker even when a landed hit deals zero damage.</summary>
+    /// <param name="hit">Frozen final hit.</param>
+    /// <param name="rng">Action stream used for the status expiry.</param>
+    internal void ApplyPreparedFinalStatus(BattleHitEvent hit, IBattleRng rng) =>
+        _statusCoordinator.ApplyMarkedTechniqueStatus(BattleSide.Enemy, hit.Effect, hit.StatusStrength, rng);
+
     /// <summary>Gets the active slot of one side.</summary>
     /// <param name="side">Requested side.</param>
     /// <returns>The active slot, or -1 when no fighter is active.</returns>
@@ -763,6 +779,15 @@ public sealed class BattleState
     /// <returns>Total HP actually removed by the sequence.</returns>
     internal int ResolveHitSequence(BattleSide side, TechData tech, BattleStats? attackerStats, BattleFighter target, bool isCounter, Func<int, BattleHitResult> resolve) =>
         _hitSequence.Resolve(side, tech, attackerStats, target, isCounter, resolve, () => CheckHitOutcome(side, target));
+
+    /// <summary>Resolves one prepared final hit, optionally omitting only its knockout queue insertion.</summary>
+    /// <param name="tech">Selected technique.</param>
+    /// <param name="target">Original target.</param>
+    /// <param name="hit">Frozen decision.</param>
+    /// <param name="suppressKnockout">Whether the triggering script suppresses the event.</param>
+    /// <returns>HP removed.</returns>
+    internal int ResolvePreparedFinalHit(TechData tech, BattleFighter target, BattleHitResult hit, bool suppressKnockout) =>
+        _hitSequence.Resolve(BattleSide.Enemy, tech, null, target, false, _ => hit, () => BattlePreparedFinalOutcome.Check(this, target, suppressKnockout));
 
     /// <summary>The enemy side brings in its first living slot, scanned from slot 0 as the source knockout event
     /// does, when the active one falls to a hit or periodic damage; a fighter it switched out earlier comes back first.</summary>

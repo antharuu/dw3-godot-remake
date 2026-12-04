@@ -37,23 +37,10 @@ internal sealed class BattleReactionPlayback
             return SequenceAcknowledgement.Pending;
         }
 
-        var hits = request.HitEvents.Where(hit => !hit.IsCounter && hit.AttackerSide == request.AttackerSide).ToArray();
-        if (hits.Length == 0)
-        {
-            throw new FormatException("Reaction requires a resolved hit result.");
-        }
-
-        if (_hitCursor >= hits.Length)
+        var (hit, selector, exhausted, count) = SelectReaction(request);
+        if (exhausted)
         {
             return SequenceAcknowledgement.Applied;
-        }
-
-        int index = request.DispatchIndex == 5 ? _hitCursor : hits.Length - 1;
-        var hit = hits[index];
-        int selector = hit.TargetDefeated ? 3 : 2;
-        if (!hit.Landed)
-        {
-            selector = 4;
         }
 
         var script = _scripts.TryLoad(request.TargetId, selector)
@@ -69,9 +56,13 @@ internal sealed class BattleReactionPlayback
             ChildrenReady = () => _consumer.JumpReady(side, 0),
             Acknowledge = Consume,
         };
-        DiagnosticReaction?.Invoke(hit, reactingFighter, selector, false);
-        _completed = () => DiagnosticReaction?.Invoke(hit, reactingFighter, selector, true);
-        _hitCursor = request.DispatchIndex == 5 ? _hitCursor + 1 : hits.Length;
+        if (hit is not null)
+        {
+            DiagnosticReaction?.Invoke(hit, reactingFighter, selector, false);
+            _completed = () => DiagnosticReaction?.Invoke(hit, reactingFighter, selector, true);
+        }
+
+        _hitCursor = request.DispatchIndex == 5 ? _hitCursor + 1 : count;
         return SequenceAcknowledgement.Applied;
     }
 
@@ -93,6 +84,38 @@ internal sealed class BattleReactionPlayback
         _timeline = null;
         _completed = null;
         _hitCursor = 0;
+    }
+
+    /// <summary>Selects a reaction without inventing combat hits for source-authored markers.</summary>
+    /// <param name="request">Dispatch from the current physical sequence.</param>
+    /// <returns>Resolved hit, target script, exhaustion flag and hit count.</returns>
+    private (BattleHitEvent? Hit, int Selector, bool Exhausted, int Count) SelectReaction(HitDispatchedEvent request)
+    {
+        if (request.DispatchIndex == 0 && request.TerminalReaction == BattleReactionMarker.Hit)
+        {
+            return (null, 2, false, 0);
+        }
+
+        var hits = request.HitEvents.Where(hit => !hit.IsCounter && hit.AttackerSide == request.AttackerSide).ToArray();
+        if (hits.Length == 0)
+        {
+            throw new FormatException("Reaction requires a resolved hit result.");
+        }
+
+        if (_hitCursor >= hits.Length)
+        {
+            return (null, 0, true, hits.Length);
+        }
+
+        int index = request.DispatchIndex == 5 ? _hitCursor : hits.Length - 1;
+        var hit = hits[index];
+        int selector = hit.TargetDefeated ? 3 : 2;
+        if (!hit.Landed)
+        {
+            selector = 4;
+        }
+
+        return (hit, selector, false, hits.Length);
     }
 
     /// <summary>Routes child events through the same physical consumers as their parent.</summary>

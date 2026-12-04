@@ -39,6 +39,16 @@ internal sealed class BattleAttackProofRng : IBattleRng
         return value;
     }
 
+    /// <summary>Adds future controlled draws without replacing the active stream.</summary>
+    /// <param name="values">Values consumed by subsequent calls.</param>
+    public void Enqueue(params int[] values)
+    {
+        foreach (int value in values)
+        {
+            _scripted.Enqueue(value);
+        }
+    }
+
     /// <summary>Formats the draws consumed since a recorded position.</summary>
     /// <param name="from">Draw count recorded before the observed action.</param>
     /// <returns>Bracketed ordered values, for proof output.</returns>

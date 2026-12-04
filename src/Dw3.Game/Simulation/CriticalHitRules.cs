@@ -22,14 +22,26 @@ public static class CriticalHitRules
     }
 
     /// <summary>Returns whether a magic technique receives a critical hit.</summary>
-    /// <param name="tech">The technique used. It must have an element, since the target's resistance to it is the divisor.</param>
+    /// <param name="tech">The technique used. Element 1 uses the adjacent speed field in the EU layout.</param>
     /// <param name="def">The defender's resolved stats.</param>
     /// <param name="defFighter">The defender, whose disabling statuses raise the chance.</param>
     /// <param name="rngValue">Raw random value. Only its low seven bits are used.</param>
     /// <returns><see langword="true"/> when the roll falls under the chance: element power × 100 / resistance capped at 64, plus 4, or plus 64 when the technique's family matches the defender.</returns>
     public static bool RollMagicCritical(TechData tech, BattleStats def, BattleFighter defFighter, int rngValue)
     {
-        int value = Math.Min(tech.ElementPower * 100 / def.Resist[tech.Element - BattleConst.ElementFirst], 0x40);
+        // EU indexes before resist[] for elements 0 and 1, reaching wisdom and speed respectively.
+        int resistance = tech.Element switch
+        {
+            0 => def.Stats[BattleStat.Wisdom],
+            1 => def.Stats[BattleStat.Speed],
+            _ => def.Resist[tech.Element - BattleConst.ElementFirst],
+        };
+        if (resistance == 0)
+        {
+            throw new InvalidOperationException($"critical-magic-zero-divisor element={tech.Element}");
+        }
+
+        int value = Math.Min(tech.ElementPower * 100 / resistance, 0x40);
         int chance = value + 4;
         if (tech.Family >= BattleConst.FamilyFirst && tech.Family == def.Family)
         {

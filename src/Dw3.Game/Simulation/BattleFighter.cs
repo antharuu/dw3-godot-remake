@@ -81,6 +81,9 @@ public sealed class BattleFighter
     /// <summary>Gets or sets the currently resolved battle stats.</summary>
     public BattleStats Stats { get; set; } = new();
 
+    /// <summary>Gets the enemy's unscaled fighter-table stats captured at battle initialization.</summary>
+    public IReadOnlyList<int> SourceEnemyStats { get; private set; } = [];
+
     /// <summary>Gets or sets the enemy's strength multiplier in sixteenths (16 = ×1), 0 for a partner.</summary>
     public int Strength { get; set; }
 
@@ -141,6 +144,7 @@ public sealed class BattleFighter
             Mp = enemy.Mp,
             MaxMp = enemy.Mp,
             Strength = enemy.Strength,
+            SourceEnemyStats = Array.AsReadOnly((int[])enemy.BaseStats.Stats.Clone()),
             Techs = enemy.Techs,
             Actions = enemy.Actions,
             Counter = enemy.Counter,
@@ -189,6 +193,10 @@ public sealed class BattleFighter
     {
         Hp = Math.Max(Hp - damage, 0);
     }
+
+    /// <summary>Returns an isolated calculation view whose refreshed stats cannot mutate this fighter.</summary>
+    /// <returns>Fighter view for read-only hit calculations.</returns>
+    internal BattleFighter CalculationView() => (BattleFighter)MemberwiseClone();
 
     /// <summary>Gets player spirit before battle-local boosts, with the EU minimum applied.</summary>
     /// <returns>The resolved player spirit.</returns>
