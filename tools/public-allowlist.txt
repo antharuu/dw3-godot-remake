@@ -416,6 +416,9 @@ src/Dw3.Game/Diagnostics/Battle/BattleProbe.cs
 src/Dw3.Game/Diagnostics/Battle/BattleProbeCapture.cs
 src/Dw3.Game/Diagnostics/Battle/BattleProbeCatalog.cs
 src/Dw3.Game/Diagnostics/Battle/BattleReportProbe.cs
+src/Dw3.Game/Diagnostics/Battle/BattleReplayDraw.cs
+src/Dw3.Game/Diagnostics/Battle/BattleReplayRng.cs
+src/Dw3.Game/Diagnostics/Battle/BattleReplayShotCameraRng.cs
 src/Dw3.Game/Diagnostics/Battle/FighterSheetBounds.cs
 src/Dw3.Game/Diagnostics/Battle/FighterSheetCatalog.cs
 src/Dw3.Game/Diagnostics/Battle/FighterSheetCatalogEntry.cs
@@ -864,6 +867,7 @@ tests/Dw3.Game.Tests/BattleTechniqueRecoveryTests.cs
 tests/Dw3.Game.Tests/BattleTickCoordinatorTests.cs
 tests/Dw3.Game.Tests/BattleMenuRootNavigationTests.cs
 tests/Dw3.Game.Tests/BattleProbeCatalogTests.cs
+tests/Dw3.Game.Tests/BattleReplayRngTests.cs
 tests/Dw3.Game.Tests/BattleSilhouetteMetricsTests.cs
 tests/Dw3.Game.Tests/BattleShotCameraVectorGenerator.cs
 tests/Dw3.Game.Tests/BattleShotCameraVectorHarness.cs
