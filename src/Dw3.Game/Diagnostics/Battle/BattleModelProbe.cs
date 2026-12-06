@@ -50,7 +50,9 @@ internal sealed class BattleModelProbe : BattleProbe
             return;
         }
 
-        using var cameraRng = renderer.OverrideShotCameraRngForProbe(new BattleProofCameraRng());
+        var replay = CreateCameraReplay();
+        using var cameraRng = renderer.OverrideShotCameraRngForProbe(
+            (IShotCameraRng?)replay ?? new BattleProofCameraRng());
         renderer.SetCommandMenuCamera();
         await VerifyCanvasLayerVisibilityAsync(Host, renderer, captureRoot);
         await VerifyCanvasCalibrationAsync(Host, renderer, captureRoot);
@@ -78,7 +80,22 @@ internal sealed class BattleModelProbe : BattleProbe
             await BattleRasterCadenceProof.RunAsync(Host, captureRoot);
         }
 
+        if (replay is not null)
+        {
+            QuietLog.Info("battle-model camera draws=" + JsonSerializer.Serialize(replay.Draws));
+        }
+
         QuietLog.Info($"battle-model probe PASS fps={Engine.GetFramesPerSecond():0.0} captures={captureRoot}/kotemon-idle.png,{captureRoot}/kuwagamon-idle.png,{captureRoot}/wargreymon-idle.png");
+    }
+
+    /// <summary>Creates a seeded camera trace when explicitly requested.</summary>
+    /// <returns>The seeded recorder, or null for the existing fixed camera rolls.</returns>
+    private static BattleReplayShotCameraRng? CreateCameraReplay()
+    {
+        var value = System.Environment.GetEnvironmentVariable("DW3_BATTLE_CAMERA_REPLAY_SEED");
+        return value is null
+            ? null
+            : new BattleReplayShotCameraRng(int.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     /// <summary>Captures the production Canvas fixture and proves UV, RGB and alpha coverage in framebuffer samples.</summary>
